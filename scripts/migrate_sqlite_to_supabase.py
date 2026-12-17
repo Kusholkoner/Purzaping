@@ -49,6 +49,7 @@ TABLE_ORDER: list[str] = [
     "dealer_customers",
     "dealer_packages",
     "customer_packages",
+    "cart_items",
 ]
 
 # Allowed columns per table matching supabase_setup.sql + migrations/004_supabase_sync.sql.
@@ -69,7 +70,7 @@ TABLE_COLUMNS: dict[str, set[str]] = {
     "supplier_inventory": {
         "id", "supplier_id", "part_name", "model_number", "normalized_model",
         "manufacturer", "category", "quantity", "unit_price", "condition",
-        "source", "last_confirmed_at", "created_at", "updated_at",
+        "description", "image_url", "source", "last_confirmed_at", "created_at", "updated_at",
     },
     "search_sessions": {
         "id", "user_id", "state", "language", "lat", "lng", "input_method",
@@ -103,8 +104,10 @@ TABLE_COLUMNS: dict[str, set[str]] = {
     "comparison_results": {"id", "session_id", "weights", "result", "created_at", "updated_at"},
     "orders": {
         "id", "session_id", "supplier_id", "quotation_id", "buyer_user_id",
+        "buyer_name", "buyer_phone", "buyer_email", "order_source", "checkout_id", "items",
         "part_name", "model_number", "supplier_name", "supplier_phone", "supplier_address",
-        "maps_url", "navigation_url", "order_code", "pickup_code", "status",
+        "maps_url", "navigation_url", "order_code", "pickup_code", "status", "payment_status",
+        "cf_gateway_order_id", "stock_deducted",
         "tracking_stage", "status_timeline", "quantity", "unit_price", "shipping_cost",
         "total_amount", "payable_now_amount", "paid_amount", "balance_due",
         "payment_mode", "currency", "fulfilment_type", "pickup_window",
@@ -128,11 +131,13 @@ TABLE_COLUMNS: dict[str, set[str]] = {
     "dealer_alerts": {
         "id", "supplier_id", "session_id", "selected_supplier_id", "buyer_user_id",
         "company_name", "contact_phone", "part_name", "model_number", "quantity",
+        "product_details", "inquiry_type", "quote", "quoted_at", "whatsapp_link",
         "message_body", "fulfilment_preference", "status", "twilio_sid",
         "created_at", "updated_at",
     },
     "company_listings": {
-        "id", "seller_user_id", "company_name", "contact_phone", "supplier_id",
+        "id", "seller_user_id", "company_name", "contact_phone", "contact_email",
+        "allow_direct_contact", "show_address_publicly", "supplier_id",
         "part_name", "model_number", "normalized_model", "manufacturer", "category",
         "condition", "quantity", "unit_price", "currency", "description",
         "lat", "lng", "address", "status", "visibility", "created_at", "updated_at",
@@ -155,7 +160,8 @@ TABLE_COLUMNS: dict[str, set[str]] = {
         "id", "supplier_id", "connector_type", "label", "connection_hint",
         "last_synced_at", "items_synced", "status", "created_at", "updated_at",
     },
-    "notifications": {"id", "user_id", "kind", "title", "body", "ref_id", "read", "created_at", "updated_at"},
+    "notifications": {"id", "user_id", "kind", "title", "body", "ref_id", "supplier_id", "link_tab", "read", "created_at", "updated_at"},
+    "cart_items": {"id", "user_id", "supplier_id", "inventory_id", "quantity", "created_at", "updated_at"},
     "quote_favorites": {"id", "user_id", "quotation_id", "session_id", "created_at", "updated_at"},
     "dealer_customers": {
         "id", "supplier_id", "name", "phone", "normalized_phone",
@@ -187,6 +193,7 @@ INT_COLUMNS: dict[str, set[str]] = {
     "dealer_db_connections": {"items_synced"},
     "dealer_packages": {"credits_total", "validity_days"},
     "customer_packages": {"credits_remaining", "credits_total"},
+    "cart_items": {"quantity"},
 }
 
 BOOL_COLUMNS: dict[str, set[str]] = {
@@ -197,6 +204,8 @@ BOOL_COLUMNS: dict[str, set[str]] = {
     "dealer_campaigns": {"active"},
     "notifications": {"read"},
     "dealer_packages": {"active"},
+    "orders": {"stock_deducted"},
+    "company_listings": {"allow_direct_contact", "show_address_publicly"},
 }
 
 

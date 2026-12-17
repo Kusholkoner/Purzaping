@@ -213,8 +213,15 @@ class SupplierDiscovery:
             if not s:
                 continue
             c = cands.setdefault(s["id"], {"s": dict(s), "inv": [], "from_registry": True, "from_maps": False})
-            c["inv"].append({k: row.get(k) for k in ("part_name", "model_number", "manufacturer", "quantity",
-                             "unit_price", "condition", "last_confirmed_at", "match_type")})
+            item_id = row.get("inventory_id") or row.get("id")
+            c["inv"].append({
+                "id": item_id,
+                "inventory_id": item_id,
+                "supplier_id": row.get("supplier_id") or s["id"],
+                **{k: row.get(k) for k in ("part_name", "model_number", "manufacturer", "category", "quantity",
+                                            "unit_price", "condition", "description", "image_url",
+                                            "last_confirmed_at", "match_type")},
+            })
 
         seen_places = set()
         for places in place_lists:

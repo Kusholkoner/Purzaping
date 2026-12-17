@@ -41,6 +41,40 @@ def build_quote_request(req: PartRequest, company: str, contact_phone: str | Non
             f"{contact}\n\nPlease share your quotation as soon as possible.\n\nThank you.").replace("\n\n\n", "\n\n")
 
 
+def build_ask_availability_message(
+    part_name: str,
+    product_details: str | None = None,
+    quantity: int | None = None,
+    company: str | None = None,
+    contact_phone: str | None = None,
+    customer_message: str | None = None,
+) -> str:
+    """Structured WhatsApp availability inquiry message for unavailable or unlisted products."""
+    lines = [f"Hello, I am looking for {part_name or 'this spare part'}."]
+    if product_details:
+        lines.append(f"Details: {product_details}")
+    if quantity:
+        lines.append(f"Required Quantity: {quantity} unit(s)")
+    if customer_message:
+        lines.append(f"Message: {customer_message}")
+    lines.extend([
+        "",
+        "I would like to know whether this product is currently available at your shop.",
+        "",
+        "Please share:",
+        "1. Availability.",
+        "2. Current price.",
+        "3. Product condition.",
+        "4. Available quantity.",
+    ])
+    if company or contact_phone:
+        who = company or "Customer"
+        phone_part = f" ({contact_phone})" if contact_phone else ""
+        lines.append(f"\nFrom: {who}{phone_part}")
+    lines.append("\nThank you.")
+    return "\n".join(lines)
+
+
 def build_availability_message(req: PartRequest, company: str, contact_phone: str | None,
                                ask_courier: bool = True, note: str | None = None) -> str:
     urgent = {"critical": "URGENT", "high": "Urgent"}.get(req.urgency, "Standard")

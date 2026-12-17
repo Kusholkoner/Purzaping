@@ -41,6 +41,7 @@ _UNIQUE = {
     "supplier_quotations": [("selected_supplier_id",)],
     "quote_favorites": [("user_id", "quotation_id")],
     "dealer_customers": [("supplier_id", "phone")],
+    "cart_items": [("user_id", "inventory_id")],
 }
 
 # Canonical Postgres tables managed via Repo (including synced/new dealer & buyer tables).
@@ -53,6 +54,7 @@ SUPABASE_TABLES = (
     "dealer_alerts", "company_listings", "listing_inquiries", "supplier_reviews",
     "dealer_campaigns", "dealer_db_connections",
     "notifications", "quote_favorites", "dealer_customers", "dealer_packages", "customer_packages",
+    "cart_items",
 )
 
 

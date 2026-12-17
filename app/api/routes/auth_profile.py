@@ -180,7 +180,11 @@ async def get_profile(svc: Services = Svc, user: User = Me):
     profile = await svc.repo.get("users", user.id)
     if not profile:
         profile = await svc.repo.insert("users", {
-            "id": user.id, "full_name": "Company User", "phone": "", "role": "buyer"
+            "id": user.id,
+            "full_name": "Account User",
+            "phone": "",
+            "role": user.role or "buyer",
+            **({"email": user.email} if user.email else {}),
         })
     company = await svc.repo.get("companies", profile["company_id"]) if profile.get("company_id") else None
     locations = await svc.repo.select("user_locations", {"user_id": user.id}, order="created_at", desc=True)
@@ -250,7 +254,5 @@ async def my_sessions(svc: Services = Svc, user: User = Me):
 
 @router.get("/profile/orders")
 async def my_orders(svc: Services = Svc, user: User = Me):
-    sessions = {s["id"]: s for s in await svc.repo.select("search_sessions", {"user_id": user.id})}
-    all_orders = await svc.repo.select("orders", order="created_at", desc=True)
-    mine = [o for o in all_orders if o["session_id"] in sessions]
+    mine = await svc.orders.list_for_buyer(user.id)
     return {"status": "ok", "orders": mine}

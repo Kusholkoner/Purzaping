@@ -4,6 +4,7 @@ import {
   Bell,
   CheckCircle2,
   Download,
+  Edit3,
   FileSpreadsheet,
   Gift,
   IndianRupee,
@@ -11,6 +12,7 @@ import {
   Package,
   Phone,
   Plus,
+  RefreshCw,
   Search,
   Send,
   ShieldCheck,
@@ -35,9 +37,17 @@ interface Props {
   userLocation: Location;
   activeSection: "customers" | "stock" | "profile";
   onNavigateSection?: (section: "customers" | "stock" | "profile") => void;
+  externalNav?: { supplierId?: string | null; subTab?: "directory" | "quotes" | "orders"; nonce?: number } | null;
+  onNotificationsChanged?: () => void;
 }
 
-export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, onNavigateSection }) => {
+export const DealerDashboard: React.FC<Props> = ({
+  userLocation,
+  activeSection,
+  onNavigateSection,
+  externalNav,
+  onNotificationsChanged,
+}) => {
   const [shops, setShops] = useState<any[]>([]);
   const [activeId, setActiveId] = useState<string>("");
   const [customerSubTab, setCustomerSubTab] = useState<"directory" | "quotes" | "orders">("directory");
@@ -85,13 +95,17 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
   const [itemCondition, setItemCondition] = useState<"new" | "used" | "surplus" | "refurbished">("new");
   const [qty, setQty] = useState(10);
   const [price, setPrice] = useState(450);
+  const [itemDesc, setItemDesc] = useState("");
+  const [itemImgUrl, setItemImgUrl] = useState("");
+  const [editingItem, setEditingItem] = useState<any | null>(null);
 
   // Alert quote reply modal
   const [replyAlert, setReplyAlert] = useState<DealerAlert | null>(null);
   const [qAvail, setQAvail] = useState<"in_stock" | "partial" | "out_of_stock">("in_stock");
-  const [qPrice, setQPrice] = useState(450);
-  const [qShipping, setQShipping] = useState(120);
-  const [qDays, setQDays] = useState(1);
+  const [qPrice, setQPrice] = useState<string>("450");
+  const [qShipping, setQShipping] = useState<string>("120");
+  const [qDays, setQDays] = useState<string>("1");
+  const [qStockQty, setQStockQty] = useState<string>("10");
   const [qCondition, setQCondition] = useState<"new" | "used" | "surplus" | "refurbished">("new");
   const [qPickupWin, setQPickupWin] = useState("Today, 10:00 AM – 7:00 PM");
   const [qTtlHours, setQTtlHours] = useState(24);
@@ -191,6 +205,27 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
   useEffect(() => {
     if (activeId) loadShopDetails(activeId);
   }, [activeId, shops.length]);
+
+  useEffect(() => {
+    if (!externalNav) return;
+    if (externalNav.supplierId && shops.some((s) => s.id === externalNav.supplierId)) {
+      setActiveId(externalNav.supplierId);
+    }
+    if (externalNav.subTab) {
+      setCustomerSubTab(externalNav.subTab);
+    }
+    if (externalNav.supplierId || activeId) {
+      loadShopDetails(externalNav.supplierId || activeId);
+    }
+  }, [externalNav?.nonce]);
+
+  useEffect(() => {
+    if (!activeId) return;
+    const id = setInterval(() => {
+      loadShopDetails(activeId);
+    }, 20000);
+    return () => clearInterval(id);
+  }, [activeId]);
 
   const registerShop = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -299,19 +334,35 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
   };
 
   // ---- Quotes & Orders ----
+  const openReplyModal = (a: DealerAlert) => {
+    setReplyAlert(a);
+    setQAvail((a.quote?.availability as any) || "in_stock");
+    setQPrice(a.quote?.unit_price != null ? String(a.quote.unit_price) : "450");
+    setQShipping(a.quote?.shipping_cost != null ? String(a.quote.shipping_cost) : "120");
+    setQDays(a.quote?.delivery_days != null ? String(a.quote.delivery_days) : "1");
+    setQStockQty(a.quote?.stock_quantity != null ? String(a.quote.stock_quantity) : String(a.quantity || 10));
+    setQCondition((a.quote?.condition as any) || "new");
+    setQPickupWin(a.quote?.pickup_window || activeShop?.pickup_window_text || "Today, 10:00 AM – 7:00 PM");
+    setQBrand("");
+    setQWarranty(a.quote?.warranty_months != null ? Number(a.quote.warranty_months) : 12);
+    setQNotes(a.quote?.notes || "In stock and ready for pickup or local delivery.");
+  };
+
   const submitAlertReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!replyAlert) return;
     try {
+      const isOos = qAvail === "out_of_stock";
       await apiFetch(`/api/v1/dealer/alerts/${replyAlert.id}/respond`, {
         method: "POST",
         body: JSON.stringify({
           availability: qAvail,
-          unit_price: Number(qPrice),
-          shipping_cost: Number(qShipping),
-          delivery_days: Number(qDays),
+          stock_quantity: isOos ? 0 : qStockQty !== "" ? Number(qStockQty) : undefined,
+          unit_price: isOos || qPrice === "" ? undefined : Number(qPrice),
+          shipping_cost: isOos || qShipping === "" ? undefined : Number(qShipping),
+          delivery_days: isOos || qDays === "" ? undefined : Number(qDays),
           condition: qCondition,
-          pickup_window: qPickupWin,
+          pickup_window: qPickupWin || undefined,
           ttl_hours: Number(qTtlHours),
           brand: qBrand || undefined,
           warranty_months: Number(qWarranty),
@@ -320,14 +371,18 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
         }),
       });
       setReplyAlert(null);
-      setNotice("Quotation sent to customer (with WhatsApp & in-app notification).");
+      setNotice("Quotation saved and sent to customer (with WhatsApp & in-app notification).");
       await loadShopDetails(activeId);
+      onNotificationsChanged?.();
     } catch (err: any) {
       setNotice(err.message);
     }
   };
 
-  const updateOrderStage = async (orderId: string, stage: "ready_for_pickup" | "out_for_delivery" | "completed") => {
+  const updateOrderStage = async (
+    orderId: string,
+    stage: "accepted" | "processing" | "ready_for_pickup" | "out_for_delivery" | "completed"
+  ) => {
     try {
       await apiFetch(`/api/v1/dealer/orders/${orderId}/status`, {
         method: "POST",
@@ -340,6 +395,7 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
       });
       setNotice(`Order updated to ${stage.replace(/_/g, " ")}.`);
       await loadShopDetails(activeId);
+      onNotificationsChanged?.();
     } catch (e: any) {
       setNotice(e.message);
     }
@@ -350,6 +406,7 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
       await apiFetch(`/api/v1/dealer/orders/${orderId}/verify-cash`, { method: "POST" });
       setNotice("Cash / balance payment marked settled.");
       await loadShopDetails(activeId);
+      onNotificationsChanged?.();
     } catch (e: any) {
       setNotice(e.message);
     }
@@ -369,13 +426,43 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
         condition: itemCondition,
         quantity: Number(qty),
         unit_price: Number(price),
+        description: itemDesc.trim() || undefined,
+        image_url: itemImgUrl.trim() || undefined,
       }),
     });
     setPartName("");
     setModelNo("");
     setBrand("");
+    setItemDesc("");
+    setItemImgUrl("");
     setNotice("Item added to stock database.");
     await loadShopDetails(activeId);
+  };
+
+  const saveEditInventory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingItem) return;
+    try {
+      await apiFetch(`/api/v1/dealer/inventory/${editingItem.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          part_name: editingItem.part_name,
+          model_number: editingItem.model_number || undefined,
+          manufacturer: editingItem.manufacturer || undefined,
+          category: editingItem.category || undefined,
+          condition: editingItem.condition || "new",
+          quantity: editingItem.quantity !== "" && editingItem.quantity != null ? Number(editingItem.quantity) : undefined,
+          unit_price: editingItem.unit_price !== "" && editingItem.unit_price != null ? Number(editingItem.unit_price) : undefined,
+          description: editingItem.description || undefined,
+          image_url: editingItem.image_url || undefined,
+        }),
+      });
+      setEditingItem(null);
+      setNotice("Product updated.");
+      await loadShopDetails(activeId);
+    } catch (err: any) {
+      setNotice(err.message);
+    }
   };
 
   const deleteInventory = async (itemId: string) => {
@@ -507,8 +594,8 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
   const totalRevenue =
     salesMetrics?.total_revenue ??
     orders
-      .filter((o) => ["paid", "shipped", "delivered"].includes(o.status))
-      .reduce((acc, o) => acc + Number(o.total_amount || 0), 0);
+      .filter((o) => o.status !== "cancelled")
+      .reduce((acc, o) => acc + Number(o.paid_amount || (["paid", "shipped", "delivered", "completed"].includes(o.status) ? o.total_amount : 0)), 0);
 
   return (
     <div className="space-y-5">
@@ -556,12 +643,23 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
           </div>
         </div>
 
-        <button
-          onClick={() => setShowNewShop(!showNewShop)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition"
-        >
-          <Plus className="h-4 w-4" /> Register Shop
-        </button>
+        <div className="flex items-center gap-2">
+          {activeId && (
+            <button
+              type="button"
+              onClick={() => loadShopDetails(activeId)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingDetails ? "animate-spin" : ""}`} /> Refresh
+            </button>
+          )}
+          <button
+            onClick={() => setShowNewShop(!showNewShop)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition"
+          >
+            <Plus className="h-4 w-4" /> Register Shop
+          </button>
+        </div>
       </div>
 
       {showNewShop && (
@@ -841,11 +939,16 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
               ) : (
                 <div className="space-y-3">
                   {alerts.map((a) => {
-                    const waUrl = buildWhatsappLink(a.contact_phone, `Hi ${a.company_name}, regarding your inquiry for ${a.part_name}...`);
+                    const waUrl = buildWhatsappLink(
+                      a.contact_phone,
+                      `Hello ${a.company_name}, regarding your inquiry on ${activeShop?.name || "our shop"} for ${a.part_name}${
+                        a.quote?.unit_price != null ? ` (Quoted ₹${a.quote.unit_price}/unit, ${a.quote.condition || "new"})` : ""
+                      }...`
+                    );
                     return (
                       <div key={a.id} className="rounded-xl border border-slate-200 p-4 flex flex-wrap items-start justify-between gap-3">
                         <div className="space-y-1.5 max-w-2xl">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span
                               className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
                                 a.status === "new" ? "bg-red-100 text-red-700" : "bg-emerald-100 text-emerald-700"
@@ -856,20 +959,37 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
                             <span className="font-bold text-slate-900 text-sm">
                               {a.company_name} requests {a.quantity || 1}x {a.part_name} {a.model_number ? `(${a.model_number})` : ""}
                             </span>
+                            <span className="text-[11px] text-slate-400">
+                              {new Date(a.created_at).toLocaleString()}
+                            </span>
                           </div>
+                          {a.product_details && (
+                            <div className="text-xs text-slate-700">
+                              <strong>Details:</strong> {a.product_details}
+                            </div>
+                          )}
                           <pre className="whitespace-pre-wrap text-xs text-slate-600 font-sans bg-slate-50 rounded-xl p-3 border border-slate-100">
                             {a.message_body}
                           </pre>
+                          {a.quote && (
+                            <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-900">
+                              <strong>Quote Sent:</strong>{" "}
+                              <span className="capitalize">{(a.quote.availability || "").replace(/_/g, " ")}</span>
+                              {a.quote.unit_price != null ? ` · ₹${Number(a.quote.unit_price).toLocaleString()}/unit` : ""}
+                              {a.quote.condition ? ` · ${a.quote.condition}` : ""}
+                              {a.quote.notes ? ` · ${a.quote.notes}` : ""}
+                            </div>
+                          )}
                           <div className="text-xs text-slate-500">
                             Customer Contact: <strong className="text-slate-800">{a.contact_phone || "Not provided"}</strong>
                           </div>
                         </div>
                         <div className="flex flex-col gap-2 text-xs">
                           <button
-                            onClick={() => setReplyAlert(a)}
+                            onClick={() => openReplyModal(a)}
                             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 font-semibold text-white hover:bg-blue-700"
                           >
-                            <Send className="h-3.5 w-3.5" /> Send Quote
+                            <Send className="h-3.5 w-3.5" /> {a.quote ? "Update Quote" : "Send Quote"}
                           </button>
                           {a.contact_phone && (
                             <a href={`tel:${a.contact_phone.replace(/\s+/g, "")}`} className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 font-medium text-slate-700 hover:bg-slate-50">
@@ -918,6 +1038,7 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
                     const isFullPaid =
                       !isCancelled &&
                       (["paid", "ready_for_pickup", "shipped", "delivered", "completed"].includes(o.status) ||
+                        o.payment_status === "paid" ||
                         (Number(o.total_amount || 0) > 0 && Number(o.paid_amount || 0) >= Number(o.total_amount || 0)));
                     const isOnlinePending = !isCancelled && !isCashPickup && !isFullPaid && !isAdvancePaid;
 
@@ -929,8 +1050,10 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
                           ? "Payment: ADVANCE PAID"
                           : isCashPickup
                             ? "Cash on Pickup"
-                            : "Payment: PENDING";
-                    const paymentBadgeCls = isCancelled
+                            : o.payment_status === "failed"
+                              ? "Payment: FAILED"
+                              : "Payment: PENDING";
+                    const paymentBadgeCls = isCancelled || o.payment_status === "failed"
                       ? "bg-red-50 text-red-700 border-red-200"
                       : isFullPaid || isAdvancePaid
                         ? "bg-emerald-50 text-emerald-800 border-emerald-200"
@@ -939,10 +1062,15 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
                           : "bg-amber-50 text-amber-800 border-amber-200";
 
                     const canFulfill = !isCancelled && (isCashPickup || isFullPaid || isAdvancePaid);
+                    const stage = o.tracking_stage || "order_placed";
+                    const customerWa = buildWhatsappLink(
+                      o.buyer_phone,
+                      `Hello ${o.buyer_name || "Customer"}, update regarding your order ${o.order_code || o.id.slice(0, 8)} (${o.part_name || "parts"}) at ${activeShop?.name || "our shop"}.`
+                    );
 
                     return (
-                      <div key={o.id} className="rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-                        <div className="space-y-1">
+                      <div key={o.id} className="rounded-xl border border-slate-200 p-4 flex flex-wrap items-start justify-between gap-3 text-xs">
+                        <div className="space-y-1.5 flex-1 min-w-[260px]">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-slate-900 text-sm">
                               {o.order_code || `#${o.id.slice(0, 8)}`} · {o.part_name || "Parts"} (Qty {o.quantity})
@@ -951,7 +1079,7 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
                               {paymentBadgeLabel}
                             </span>
                             <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold capitalize text-slate-700">
-                              Stage: {(o.tracking_stage || o.status).replace(/_/g, " ")}
+                              Stage: {stage.replace(/_/g, " ")}
                             </span>
                             {o.pickup_code && (
                               <span className="font-mono rounded bg-amber-50 border border-amber-200 px-2 py-0.5 text-amber-800">
@@ -959,18 +1087,64 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
                               </span>
                             )}
                           </div>
+
+                          <div className="text-slate-700 flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span>
+                              Customer: <strong>{o.buyer_name || o.buyer_company || "Customer"}</strong>
+                              {o.buyer_company && o.buyer_name && o.buyer_company !== o.buyer_name ? ` (${o.buyer_company})` : ""}
+                            </span>
+                            {o.buyer_phone && (
+                              <span>
+                                Contact: <strong className="font-mono">{o.buyer_phone}</strong>
+                              </span>
+                            )}
+                            <span className="text-slate-400">
+                              Ordered: {new Date(o.created_at).toLocaleString()}
+                            </span>
+                          </div>
+
+                          {o.items && o.items.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {o.items.map((it, idx) => (
+                                <span key={idx} className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700">
+                                  {it.quantity}x {it.part_name}
+                                  {it.model_number ? ` (${it.model_number})` : ""}
+                                  {it.condition ? ` · ${it.condition}` : ""} — ₹{Number(it.line_total).toLocaleString()}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
                           <div className="text-slate-600">
-                            Total: ₹{Number(o.total_amount).toLocaleString()} · Paid: ₹{Number(o.paid_amount || 0).toLocaleString()} · Balance: ₹{Number(o.balance_due || 0).toLocaleString()} ·{" "}
+                            Total: <strong>₹{Number(o.total_amount).toLocaleString()}</strong> · Paid: ₹{Number(o.paid_amount || 0).toLocaleString()} · Balance: ₹{Number(o.balance_due || 0).toLocaleString()} ·{" "}
                             {o.fulfilment_type === "pickup" ? `Pickup (${o.pickup_window || "Store Hours"})` : `Delivery to ${o.delivery_address}`}
                           </div>
                           {isOnlinePending && (
                             <div className="text-[11px] text-amber-700 font-medium">
-                              Awaiting customer online payment verification before dispatch / fulfillment.
+                              Awaiting customer online payment verification before order acceptance / fulfillment.
                             </div>
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {o.buyer_phone && (
+                            <a
+                              href={`tel:${o.buyer_phone.replace(/\s+/g, "")}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Phone className="h-3 w-3 text-blue-600" /> Call
+                            </a>
+                          )}
+                          {customerWa && (
+                            <a
+                              href={customerWa}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+                            >
+                              <MessageCircle className="h-3 w-3" /> WhatsApp
+                            </a>
+                          )}
                           {Number(o.balance_due || 0) > 0 && !isCancelled && (
                             <button
                               onClick={() => verifyCashCollected(o.id)}
@@ -979,37 +1153,59 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
                               Mark Balance Paid
                             </button>
                           )}
-                          {o.fulfilment_type === "pickup" && o.tracking_stage === "order_placed" && !isCancelled && (
+                          {(stage === "order_placed" || stage === "payment_confirmed") && !isCancelled && (
                             <button
                               disabled={!canFulfill}
                               title={!canFulfill ? "Wait for online payment verification first" : undefined}
-                              onClick={() => updateOrderStage(o.id, "ready_for_pickup")}
-                              className="rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                              onClick={() => updateOrderStage(o.id, "accepted")}
+                              className="rounded-lg bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
                             >
-                              Ready for Pickup
+                              Accept Order
                             </button>
                           )}
-                          {o.fulfilment_type !== "pickup" && o.tracking_stage === "order_placed" && !isCancelled && (
+                          {stage === "accepted" && !isCancelled && (
                             <button
                               disabled={!canFulfill}
-                              title={!canFulfill ? "Wait for online payment verification first" : undefined}
-                              onClick={() => updateOrderStage(o.id, "out_for_delivery")}
-                              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                              onClick={() => updateOrderStage(o.id, "processing")}
+                              className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed"
                             >
-                              <Truck className="h-3.5 w-3.5" /> Out for Delivery
+                              Mark Processing
                             </button>
                           )}
-                          {(o.tracking_stage === "ready_for_pickup" || o.tracking_stage === "out_for_delivery" || o.tracking_stage === "order_placed") &&
+                          {o.fulfilment_type === "pickup" &&
+                            ["order_placed", "payment_confirmed", "accepted", "processing"].includes(stage) &&
                             !isCancelled && (
                               <button
                                 disabled={!canFulfill}
                                 title={!canFulfill ? "Wait for online payment verification first" : undefined}
-                                onClick={() => updateOrderStage(o.id, "completed")}
-                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                                onClick={() => updateOrderStage(o.id, "ready_for_pickup")}
+                                className="rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
                               >
-                                <CheckCircle2 className="h-3.5 w-3.5" /> Complete
+                                Ready for Pickup
                               </button>
                             )}
+                          {o.fulfilment_type !== "pickup" &&
+                            ["order_placed", "payment_confirmed", "accepted", "processing"].includes(stage) &&
+                            !isCancelled && (
+                              <button
+                                disabled={!canFulfill}
+                                title={!canFulfill ? "Wait for online payment verification first" : undefined}
+                                onClick={() => updateOrderStage(o.id, "out_for_delivery")}
+                                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                <Truck className="h-3.5 w-3.5" /> Out for Delivery
+                              </button>
+                            )}
+                          {stage !== "completed" && !isCancelled && (
+                            <button
+                              disabled={!canFulfill}
+                              title={!canFulfill ? "Wait for online payment verification first" : undefined}
+                              onClick={() => updateOrderStage(o.id, "completed")}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" /> Delivered / Complete
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -1082,6 +1278,8 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
                   <input type="number" min={0} value={qty} onChange={(e) => setQty(Number(e.target.value))} placeholder="Qty" className="rounded-xl border border-slate-200 px-3 py-2" />
                   <input type="number" min={0} value={price} onChange={(e) => setPrice(Number(e.target.value))} placeholder="Price (₹)" className="rounded-xl border border-slate-200 px-3 py-2" />
                 </div>
+                <input value={itemDesc} onChange={(e) => setItemDesc(e.target.value)} placeholder="Description / Vehicle fitment (optional)" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+                <input value={itemImgUrl} onChange={(e) => setItemImgUrl(e.target.value)} placeholder="Image URL (optional)" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
                 <button type="submit" className="w-full rounded-xl bg-slate-900 py-2.5 text-xs font-semibold text-white hover:bg-slate-800">
                   Add Item
                 </button>
@@ -1124,7 +1322,10 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
                       <td className="capitalize text-slate-600">{it.condition || "new"}</td>
                       <td className={it.quantity <= 5 ? "text-red-600 font-bold" : "font-medium"}>{it.quantity ?? "—"}</td>
                       <td>{it.unit_price != null ? `₹${it.unit_price}` : "—"}</td>
-                      <td className="text-right">
+                      <td className="text-right whitespace-nowrap">
+                        <button onClick={() => setEditingItem({ ...it })} className="text-blue-600 hover:text-blue-800 p-1 mr-1" title="Edit item">
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
                         <button onClick={() => deleteInventory(it.id)} className="text-red-500 hover:text-red-700 p-1" title="Remove item">
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1277,11 +1478,44 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
         </div>
       )}
 
+      {/* Edit Inventory Item Modal */}
+      {editingItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <form onSubmit={saveEditInventory} className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3 text-sm">
+            <h3 className="font-bold text-slate-900">Edit Product: {editingItem.part_name}</h3>
+            <input required value={editingItem.part_name} onChange={(e) => setEditingItem({ ...editingItem, part_name: e.target.value })} placeholder="Part Name" className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+            <div className="grid grid-cols-2 gap-2">
+              <input value={editingItem.model_number || ""} onChange={(e) => setEditingItem({ ...editingItem, model_number: e.target.value })} placeholder="Model / SKU" className="rounded-xl border border-slate-200 px-3 py-2" />
+              <input value={editingItem.manufacturer || ""} onChange={(e) => setEditingItem({ ...editingItem, manufacturer: e.target.value })} placeholder="Brand" className="rounded-xl border border-slate-200 px-3 py-2" />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <input type="number" min={0} value={editingItem.quantity ?? ""} onChange={(e) => setEditingItem({ ...editingItem, quantity: e.target.value })} placeholder="Qty" className="rounded-xl border border-slate-200 px-3 py-2" />
+              <input type="number" min={0} value={editingItem.unit_price ?? ""} onChange={(e) => setEditingItem({ ...editingItem, unit_price: e.target.value })} placeholder="Price (₹)" className="rounded-xl border border-slate-200 px-3 py-2" />
+              <select value={editingItem.condition || "new"} onChange={(e) => setEditingItem({ ...editingItem, condition: e.target.value })} className="rounded-xl border border-slate-200 bg-white px-2 py-2">
+                <option value="new">New</option>
+                <option value="used">Used</option>
+                <option value="surplus">Surplus</option>
+                <option value="refurbished">Refurbished</option>
+              </select>
+            </div>
+            <textarea rows={2} value={editingItem.description || ""} onChange={(e) => setEditingItem({ ...editingItem, description: e.target.value })} placeholder="Product description" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            <input value={editingItem.image_url || ""} onChange={(e) => setEditingItem({ ...editingItem, image_url: e.target.value })} placeholder="Image URL (optional)" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs" />
+            <div className="flex justify-end gap-2 text-xs">
+              <button type="button" onClick={() => setEditingItem(null)} className="rounded-xl border px-4 py-2">Cancel</button>
+              <button type="submit" className="rounded-xl bg-blue-600 px-4 py-2 font-semibold text-white">Save Changes</button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Reply to Quote Request Modal */}
       {replyAlert && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3">
-            <h3 className="font-bold text-slate-900">Send Quote to {replyAlert.company_name}</h3>
+            <div>
+              <h3 className="font-bold text-slate-900">Send Quote to {replyAlert.company_name}</h3>
+              <p className="text-xs text-slate-500">For: {replyAlert.part_name} (Req Qty: {replyAlert.quantity || 1})</p>
+            </div>
             <form onSubmit={submitAlertReply} className="space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-2">
                 <div>
@@ -1302,20 +1536,24 @@ export const DealerDashboard: React.FC<Props> = ({ userLocation, activeSection, 
                   </select>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="block text-xs text-slate-600 mb-1">Unit Price (₹)</label>
-                  <input type="number" required value={qPrice} onChange={(e) => setQPrice(Number(e.target.value))} className="w-full rounded-xl border px-3 py-2" />
+                  <input type="number" min={0} required={qAvail !== "out_of_stock"} value={qPrice} onChange={(e) => setQPrice(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">Avail Qty</label>
+                  <input type="number" min={0} value={qStockQty} onChange={(e) => setQStockQty(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
                 </div>
                 <div>
                   <label className="block text-xs text-slate-600 mb-1">Delivery Fee (₹)</label>
-                  <input type="number" required value={qShipping} onChange={(e) => setQShipping(Number(e.target.value))} className="w-full rounded-xl border px-3 py-2" />
+                  <input type="number" min={0} value={qShipping} onChange={(e) => setQShipping(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="block text-xs text-slate-600 mb-1">Delivery Days</label>
-                  <input type="number" min={0} value={qDays} onChange={(e) => setQDays(Number(e.target.value))} className="w-full rounded-xl border px-2.5 py-2" />
+                  <input type="number" min={0} value={qDays} onChange={(e) => setQDays(e.target.value)} className="w-full rounded-xl border px-2.5 py-2" />
                 </div>
                 <div>
                   <label className="block text-xs text-slate-600 mb-1">Warranty (mo)</label>

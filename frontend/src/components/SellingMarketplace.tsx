@@ -28,12 +28,20 @@ interface Props {
   contactPhone: string;
 }
 
-interface SellerContactDetails {
-  inquiry_id: string;
+interface ListingContactDetails {
+  listing_id?: string;
+  inquiry_id?: string;
+  authorized?: boolean;
   company_name?: string | null;
   phone?: string | null;
+  contact_email?: string | null;
+  business_location?: string | null;
   address?: string | null;
+  tel_url?: string | null;
+  whatsapp_link?: string | null;
   part_name?: string | null;
+  message?: string | null;
+  is_inquiry_unlocked?: boolean;
 }
 
 export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName, contactPhone }) => {
@@ -49,12 +57,14 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
   const [partName, setPartName] = useState("");
   const [modelNumber, setModelNumber] = useState("");
   const [manufacturer, setManufacturer] = useState("");
-  const [condition, setCondition] = useState<"new" | "used" | "refurbished">("used");
+  const [condition, setCondition] = useState<"new" | "used" | "surplus" | "refurbished">("used");
   const [quantity, setQuantity] = useState(1);
   const [unitPrice, setUnitPrice] = useState(1500);
   const [address, setAddress] = useState("Bhosari MIDC, Pune");
   const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState<"public" | "private">("public");
+  const [allowDirectContact, setAllowDirectContact] = useState(true);
+  const [contactEmail, setContactEmail] = useState("");
 
   const [activeListing, setActiveListing] = useState<CompanyListing | null>(null);
   const [inqQty, setInqQty] = useState(1);
@@ -63,7 +73,7 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
   const [inqMessage, setInqMessage] = useState("");
 
   const [contactLoadingId, setContactLoadingId] = useState<string | null>(null);
-  const [sellerContactModal, setSellerContactModal] = useState<SellerContactDetails | null>(null);
+  const [sellerContactModal, setSellerContactModal] = useState<ListingContactDetails | null>(null);
   const partNameInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const loadAll = async () => {
@@ -109,6 +119,8 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
         body: JSON.stringify({
           company_name: companyName || "My Company",
           contact_phone: contactPhone || undefined,
+          contact_email: contactEmail.trim() || undefined,
+          allow_direct_contact: allowDirectContact,
           part_name: partName,
           model_number: modelNumber || undefined,
           manufacturer: manufacturer || undefined,
@@ -173,22 +185,40 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
       setActiveListing(null);
       setInqMessage("");
       setDeliveryAddr("");
-      setNotice(`Inquiry sent to ${activeListing.company_name}. Contact details unlock once accepted.`);
+      setNotice(`Purchase request sent to ${activeListing.company_name}. You can track status under My Sent Requests.`);
       await loadAll();
     } catch (err: any) {
       setNotice(err.message);
     }
   };
 
-  const updateInqStatus = async (id: string, status: "accepted" | "rejected" | "completed") => {
+  const updateInqStatus = async (id: string, status: "accepted" | "declined" | "completed") => {
     try {
       await apiFetch(`/api/v1/selling/inquiries/${id}/status`, {
         method: "POST",
         body: JSON.stringify({ status }),
       });
+      setNotice(`Request marked as ${status}.`);
       await loadAll();
     } catch (err: any) {
       setNotice(err.message);
+    }
+  };
+
+  const handleOpenListingContact = async (item: CompanyListing) => {
+    setContactLoadingId(item.id);
+    setNotice(null);
+    try {
+      const res = await apiFetch<ListingContactDetails>(`/api/v1/selling/listings/${item.id}/contact`);
+      setSellerContactModal({
+        ...res,
+        part_name: res.part_name || item.part_name,
+        is_inquiry_unlocked: false,
+      });
+    } catch (err: any) {
+      setNotice(err.message || "Unable to fetch seller contact details.");
+    } finally {
+      setContactLoadingId(null);
     }
   };
 
@@ -196,10 +226,12 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
     setContactLoadingId(inq.id);
     setNotice(null);
     try {
-      const res = await apiFetch<SellerContactDetails>(`/api/v1/selling/inquiries/${inq.id}/contact`);
+      const res = await apiFetch<ListingContactDetails>(`/api/v1/selling/inquiries/${inq.id}/contact`);
       setSellerContactModal({
         ...res,
+        authorized: true,
         part_name: inq.listing?.part_name || "Surplus Part",
+        is_inquiry_unlocked: true,
       });
     } catch (err: any) {
       setNotice(err.message || "Unable to fetch seller contact.");
@@ -360,9 +392,20 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
                 >
                   <option value="new">New</option>
                   <option value="used">Used</option>
+                  <option value="surplus">Surplus</option>
                   <option value="refurbished">Refurbished</option>
                 </select>
               </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Business Contact Email (optional)</label>
+              <input
+                type="email"
+                value={contactEmail}
+                onChange={(e) => setContactEmail(e.target.value)}
+                placeholder="sales@company.in"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Pickup Address</label>
@@ -372,9 +415,20 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
               />
               <p className="text-[11px] text-slate-400 mt-1">
-                Kept private until you accept a buyer&apos;s inquiry.
+                Exact street address stays private until you accept a Request to Buy.
               </p>
             </div>
+            <label className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowDirectContact}
+                onChange={(e) => setAllowDirectContact(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span className="text-slate-700">
+                Allow buyers to view authorized business phone/email via <strong>Contact Details</strong> to negotiate price, quantity &amp; condition
+              </span>
+            </label>
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Visibility</label>
               <div className="grid grid-cols-2 gap-2 text-xs">
@@ -572,17 +626,28 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
                             </span>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveListing(item);
-                            setInqQty(1);
-                            setFulfilment("courier");
-                          }}
-                          className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition"
-                        >
-                          <Truck className="h-3.5 w-3.5" /> Buy / Inquire
-                        </button>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenListingContact(item)}
+                            disabled={contactLoadingId === item.id}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition disabled:opacity-50"
+                          >
+                            <Phone className="h-3.5 w-3.5 text-emerald-600" />
+                            {contactLoadingId === item.id ? "Loading..." : "Contact Details"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveListing(item);
+                              setInqQty(1);
+                              setFulfilment("courier");
+                            }}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition"
+                          >
+                            <Truck className="h-3.5 w-3.5" /> Request to Buy
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -729,7 +794,7 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
                     </div>
                     <div className="flex items-center gap-1.5">
                       <span className="rounded-lg bg-white px-2.5 py-1 font-medium border capitalize">
-                        {inq.status}
+                        {inq.status === "rejected" ? "Declined" : inq.status}
                       </span>
                       {inq.status === "pending" && (
                         <>
@@ -742,10 +807,10 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
                           </button>
                           <button
                             type="button"
-                            onClick={() => updateInqStatus(inq.id, "rejected")}
+                            onClick={() => updateInqStatus(inq.id, "declined")}
                             className="rounded-lg bg-red-600 px-2.5 py-1 font-semibold text-white hover:bg-red-700"
                           >
-                            Reject
+                            Decline
                           </button>
                         </>
                       )}
@@ -767,10 +832,11 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
 
           {activeTab === "marketplace" && sent.length > 0 && (
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
-              <h3 className="font-bold text-slate-900 text-sm">My Sent Inquiries ({sent.length})</h3>
+              <h3 className="font-bold text-slate-900 text-sm">My Purchase Requests ({sent.length})</h3>
               <div className="space-y-2.5">
                 {sent.map((inq) => {
                   const canContact = inq.status === "accepted" || inq.status === "completed";
+                  const statusLbl = inq.status === "rejected" ? "declined" : inq.status;
                   return (
                     <div
                       key={inq.id}
@@ -791,12 +857,12 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
                           className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
                             canContact
                               ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                              : inq.status === "rejected"
+                              : statusLbl === "declined"
                                 ? "bg-red-50 text-red-700 border border-red-200"
                                 : "bg-slate-100 text-slate-700"
                           }`}
                         >
-                          {inq.status}
+                          {statusLbl}
                         </span>
                         {canContact ? (
                           <button
@@ -823,14 +889,21 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
         </div>
       </div>
 
-      {/* Send Inquiry Modal */}
+      {/* Request to Buy Modal */}
       {activeListing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
-            <h3 className="font-bold text-slate-900">Inquire / Order: {activeListing.part_name}</h3>
-            <p className="text-xs text-slate-500">
-              Seller contact details are shared privately once {activeListing.company_name} accepts your inquiry.
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-slate-900">Request to Buy: {activeListing.part_name}</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Submit a formal purchase request to {activeListing.company_name}. Use Contact Details first if you wish to negotiate price, quantity, or condition.
+                </p>
+              </div>
+              <button type="button" onClick={() => setActiveListing(null)}>
+                <X className="h-4 w-4 text-slate-400" />
+              </button>
+            </div>
             <form onSubmit={submitInquiry} className="space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-2">
                 <div>
@@ -869,12 +942,12 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
                 </div>
               )}
               <div>
-                <label className="block text-xs text-slate-600 mb-1">Message to Seller</label>
+                <label className="block text-xs text-slate-600 mb-1">Message / Offer Terms</label>
                 <textarea
                   rows={2}
                   value={inqMessage}
                   onChange={(e) => setInqMessage(e.target.value)}
-                  placeholder="Confirm availability and pickup/delivery timing."
+                  placeholder="Confirm availability, negotiated price, and pickup/delivery timing."
                   className="w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
               </div>
@@ -883,7 +956,7 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
                   Cancel
                 </button>
                 <button type="submit" className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white">
-                  Send Inquiry
+                  Submit Request to Buy
                 </button>
               </div>
             </form>
@@ -891,14 +964,14 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
         </div>
       )}
 
-      {/* Gated Seller Contact Modal (uses onClick handlers, never tel:/wa.me hrefs) */}
+      {/* Authorized Seller Contact Details Modal */}
       {sellerContactModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4 border border-slate-200">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700">
-                  Inquiry Accepted
+                  {sellerContactModal.is_inquiry_unlocked ? "Request Accepted — Seller Contact" : "Authorized Business Contact"}
                 </div>
                 <h3 className="font-bold text-slate-900 text-base">
                   {sellerContactModal.company_name || "Seller Contact"}
@@ -912,21 +985,44 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
               </button>
             </div>
 
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2 text-xs">
-              <div>
-                <span className="font-semibold text-slate-600">Phone:</span>{" "}
-                <span className="font-mono font-semibold text-slate-900">
-                  {sellerContactModal.phone || "Not provided by seller"}
-                </span>
+            {sellerContactModal.authorized === false ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                {sellerContactModal.message || "Direct contact is disabled by this seller. Please use Request to Buy."}
               </div>
-              <div>
-                <span className="font-semibold text-slate-600">Pickup Address:</span>{" "}
-                <span className="text-slate-800">{sellerContactModal.address || "Not provided"}</span>
-              </div>
-            </div>
+            ) : (
+              <>
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2 text-xs">
+                  <div>
+                    <span className="font-semibold text-slate-600">Business Phone:</span>{" "}
+                    <span className="font-mono font-semibold text-slate-900">
+                      {sellerContactModal.phone || "Not provided by seller"}
+                    </span>
+                  </div>
+                  {sellerContactModal.contact_email && (
+                    <div>
+                      <span className="font-semibold text-slate-600">Business Email:</span>{" "}
+                      <span className="text-slate-800">{sellerContactModal.contact_email}</span>
+                    </div>
+                  )}
+                  {(sellerContactModal.address || sellerContactModal.business_location) && (
+                    <div>
+                      <span className="font-semibold text-slate-600">Location:</span>{" "}
+                      <span className="text-slate-800">
+                        {sellerContactModal.address || sellerContactModal.business_location}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                {!sellerContactModal.is_inquiry_unlocked && (
+                  <p className="text-[11px] text-slate-500">
+                    Contacting the seller lets you negotiate price, quantity, and product condition directly — it does not submit a purchase request or payment.
+                  </p>
+                )}
+              </>
+            )}
 
             <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
-              {sellerContactModal.phone && (
+              {sellerContactModal.authorized !== false && sellerContactModal.phone && (
                 <>
                   <button
                     type="button"
@@ -937,16 +1033,20 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      openWhatsapp(
-                        sellerContactModal.phone!,
-                        sellerContactModal.company_name,
-                        sellerContactModal.part_name
-                      )
-                    }
+                    onClick={() => {
+                      if (sellerContactModal.whatsapp_link) {
+                        window.open(sellerContactModal.whatsapp_link, "_blank", "noopener,noreferrer");
+                      } else {
+                        openWhatsapp(
+                          sellerContactModal.phone!,
+                          sellerContactModal.company_name,
+                          sellerContactModal.part_name
+                        );
+                      }
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700"
                   >
-                    <MessageCircle className="h-3.5 w-3.5" /> Open WhatsApp
+                    <MessageCircle className="h-3.5 w-3.5" /> WhatsApp to Negotiate
                   </button>
                 </>
               )}

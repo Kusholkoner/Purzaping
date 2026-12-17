@@ -19,6 +19,8 @@ export interface PartRequest {
 
 export interface InventoryItem {
   id?: string;
+  inventory_id?: string;
+  supplier_id?: string;
   part_name: string;
   model_number?: string | null;
   manufacturer?: string | null;
@@ -26,8 +28,61 @@ export interface InventoryItem {
   quantity?: number | null;
   unit_price?: number | null;
   condition?: string;
+  description?: string | null;
+  image_url?: string | null;
+  available?: boolean;
   match_type?: string;
   source?: string;
+}
+
+export interface CartItem {
+  id: string;
+  inventory_id: string;
+  supplier_id: string;
+  supplier_name: string;
+  supplier_address?: string | null;
+  supplier_phone?: string | null;
+  verified_supplier?: boolean;
+  part_name: string;
+  model_number?: string | null;
+  manufacturer?: string | null;
+  category?: string | null;
+  condition?: string;
+  description?: string | null;
+  image_url?: string | null;
+  quantity: number;
+  available_stock?: number | null;
+  in_stock: boolean;
+  exceeds_stock: boolean;
+  unit_price?: number | null;
+  line_total?: number | null;
+  currency: string;
+}
+
+export interface CartDealerGroup {
+  supplier_id: string;
+  supplier_name: string;
+  supplier_address?: string | null;
+  verified_supplier?: boolean;
+  offers_delivery: boolean;
+  default_delivery_fee: number;
+  accepts_cash_on_pickup: boolean;
+  partial_payment_pct: number;
+  pickup_window_text?: string;
+  items: CartItem[];
+  subtotal: number;
+}
+
+export interface CartSummary {
+  items: CartItem[];
+  dealer_groups: CartDealerGroup[];
+  dealer_count: number;
+  item_count: number;
+  total_units: number;
+  subtotal: number;
+  currency: string;
+  has_stock_issues: boolean;
+  stock_issues: Array<{ cart_item_id?: string; inventory_id?: string; part_name?: string; reason: string }>;
 }
 
 export interface Recommendation {
@@ -67,6 +122,7 @@ export interface Recommendation {
   cancellation_policy?: string | null;
   is_sponsored?: boolean;
   ad_headline?: string | null;
+  total_products_count?: number;
   relevance?: number;
   rank?: number;
 }
@@ -146,21 +202,46 @@ export interface TrackingStageEntry {
   actor?: string | null;
 }
 
+export interface OrderLineItem {
+  inventory_id?: string | null;
+  part_name: string;
+  model_number?: string | null;
+  manufacturer?: string | null;
+  condition?: string | null;
+  image_url?: string | null;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+}
+
 export interface OrderRecord {
   id: string;
   order_code?: string;
   pickup_code?: string;
-  session_id: string;
+  session_id?: string | null;
   supplier_id: string;
   supplier_name?: string;
   supplier_phone?: string | null;
   supplier_address?: string | null;
+  verified_supplier?: boolean;
+  verification_badge?: string | null;
+  buyer_user_id?: string | null;
+  buyer_name?: string | null;
+  buyer_phone?: string | null;
+  buyer_email?: string | null;
+  buyer_company?: string | null;
+  order_source?: string;
+  checkout_id?: string | null;
+  items?: OrderLineItem[];
+  product_image?: string | null;
   maps_url?: string | null;
   navigation_url?: string | null;
   part_name?: string | null;
   model_number?: string | null;
-  quotation_id: string;
+  quotation_id?: string | null;
   status: string;
+  order_status?: string;
+  payment_status?: string;
   tracking_stage?: string;
   status_timeline?: TrackingStageEntry[];
   fulfilment_type: "pickup" | "courier" | "delivery";
@@ -189,6 +270,8 @@ export interface AppNotification {
   title: string;
   body: string;
   ref_id?: string | null;
+  supplier_id?: string | null;
+  link_tab?: string | null;
   read: boolean;
   created_at: string;
 }
@@ -196,16 +279,35 @@ export interface AppNotification {
 export interface DealerAlert {
   id: string;
   supplier_id: string;
+  supplier_name?: string;
+  supplier_phone?: string | null;
+  supplier_address?: string | null;
   session_id?: string;
   selected_supplier_id?: string;
   company_name: string;
   contact_phone?: string | null;
   part_name: string;
   model_number?: string | null;
+  product_details?: string | null;
   quantity?: number | null;
   message_body: string;
+  whatsapp_link?: string | null;
   fulfilment_preference?: string | null;
   status: "new" | "viewed" | "quoted" | "contacted" | "closed";
+  quote?: {
+    availability?: string;
+    stock_quantity?: number | null;
+    unit_price?: number | null;
+    shipping_cost?: number | null;
+    delivery_days?: number | null;
+    condition?: string | null;
+    warranty_months?: number | null;
+    pickup_window?: string | null;
+    notes?: string | null;
+    quoted_at?: string;
+  } | null;
+  quoted_at?: string | null;
+  quotation?: any;
   created_at: string;
 }
 
@@ -253,11 +355,15 @@ export interface CompanyListing {
   supplier_id?: string | null;
   company_name: string;
   contact_phone?: string | null;
+  contact_email?: string | null;
+  allow_direct_contact?: boolean;
+  show_address_publicly?: boolean;
+  contact_available?: boolean;
   part_name: string;
   model_number?: string | null;
   manufacturer?: string | null;
   category?: string | null;
-  condition: "new" | "used" | "refurbished";
+  condition: "new" | "used" | "surplus" | "refurbished";
   quantity: number;
   unit_price: number;
   currency: string;

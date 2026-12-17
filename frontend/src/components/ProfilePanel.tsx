@@ -1,27 +1,32 @@
 import React, { useEffect, useState } from "react";
-import { Heart, History, MapPin, Package, Save, Trash2, UserCheck } from "lucide-react";
+import { Heart, History, MapPin, Save, Trash2, UserCheck } from "lucide-react";
 import { apiFetch } from "../api";
-import { Location, OrderRecord } from "../types";
-import { OrderTrackingCard, VerifiedBadge } from "./PickupQrCode";
+import { Location } from "../types";
+import { OrdersPanel } from "./OrdersPanel";
+import { VerifiedBadge } from "./PickupQrCode";
 
 interface Props {
   paymentMode?: "demo" | "cashfree_sandbox";
   onResumeSession: (sessionId: string) => void;
   onLocationUpdate: (loc: Location) => void;
   onProfileSaved: (companyName: string, phone: string) => void;
+  onOrderOrNotificationChange?: () => void;
 }
 
-export const ProfilePanel: React.FC<Props> = ({ paymentMode, onResumeSession, onLocationUpdate, onProfileSaved }) => {
+export const ProfilePanel: React.FC<Props> = ({
+  paymentMode,
+  onResumeSession,
+  onLocationUpdate,
+  onProfileSaved,
+  onOrderOrNotificationChange,
+}) => {
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [companyName, setCompanyName] = useState("");
   const [companyAddress, setCompanyAddress] = useState("");
   const [locations, setLocations] = useState<any[]>([]);
   const [sessions, setSessions] = useState<any[]>([]);
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [favorites, setFavorites] = useState<any[]>([]);
-  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
-  const [trackingDetail, setTrackingDetail] = useState<any>(null);
   const [locLabel, setLocLabel] = useState("Main Office");
   const [lat, setLat] = useState(18.6298);
   const [lng, setLng] = useState(73.7997);
@@ -29,10 +34,9 @@ export const ProfilePanel: React.FC<Props> = ({ paymentMode, onResumeSession, on
 
   const load = async () => {
     try {
-      const [p, s, o, fav] = await Promise.all([
+      const [p, s, fav] = await Promise.all([
         apiFetch<any>("/api/v1/profile"),
         apiFetch<any>("/api/v1/profile/sessions"),
-        apiFetch<{ orders: OrderRecord[] }>("/api/v1/profile/orders"),
         apiFetch<{ favorites: any[] }>("/api/v1/quotations/favorites/mine").catch(() => ({ favorites: [] })),
       ]);
       setFullName(p.user?.full_name || "");
@@ -41,11 +45,7 @@ export const ProfilePanel: React.FC<Props> = ({ paymentMode, onResumeSession, on
       setCompanyAddress(p.company?.address || "");
       setLocations(p.locations || []);
       setSessions(s.sessions || []);
-      setOrders(o.orders || []);
       setFavorites(fav.favorites || []);
-      if (o.orders?.length && !selectedOrderId) {
-        setSelectedOrderId(o.orders[0].id);
-      }
     } catch {
       // ignore
     }
@@ -54,16 +54,6 @@ export const ProfilePanel: React.FC<Props> = ({ paymentMode, onResumeSession, on
   useEffect(() => {
     load();
   }, []);
-
-  useEffect(() => {
-    if (!selectedOrderId) {
-      setTrackingDetail(null);
-      return;
-    }
-    apiFetch<any>(`/api/v1/orders/${selectedOrderId}/tracking`)
-      .then((res) => setTrackingDetail(res))
-      .catch(() => setTrackingDetail(null));
-  }, [selectedOrderId]);
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -230,66 +220,11 @@ export const ProfilePanel: React.FC<Props> = ({ paymentMode, onResumeSession, on
       </div>
 
       {/* Order History & Live Tracking */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-        <div className="flex items-center gap-2">
-          <Package className="h-5 w-5 text-emerald-600" />
-          <h2 className="font-bold text-slate-900">Order History &amp; Live Tracking ({orders.length})</h2>
-        </div>
-
-        {orders.length === 0 ? (
-          <p className="text-xs text-slate-500">No orders placed yet.</p>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-5 space-y-2 max-h-96 overflow-y-auto">
-              {orders.map((o) => (
-                <button
-                  key={o.id}
-                  onClick={() => setSelectedOrderId(o.id)}
-                  className={`w-full text-left rounded-xl border p-3.5 text-xs transition ${
-                    selectedOrderId === o.id
-                      ? "border-blue-500 bg-blue-50/40 ring-1 ring-blue-200"
-                      : "border-slate-200 hover:border-slate-300"
-                  }`}
-                >
-                  <div className="flex items-center justify-between font-semibold text-slate-900">
-                    <span>{o.order_code || `#${o.id.slice(0, 8)}`} · {o.part_name || "Spare Part"}</span>
-                    <span className="rounded-full bg-white border px-2 py-0.5 text-[10px] capitalize">{o.status.replace(/_/g, " ")}</span>
-                  </div>
-                  <div className="mt-1 text-slate-600">
-                    {o.supplier_name || "Shop"} · ₹{Number(o.total_amount).toLocaleString()} · {o.fulfilment_type === "pickup" ? "Pickup" : "Delivery"}
-                  </div>
-                  <div className="mt-1 text-[11px] text-slate-400">
-                    {new Date(o.created_at).toLocaleString()}
-                  </div>
-                </button>
-              ))}
-            </div>
-
-            <div className="lg:col-span-7">
-              {trackingDetail?.order ? (
-                <OrderTrackingCard
-                  order={trackingDetail.order}
-                  paymentMode={paymentMode}
-                  customerPhone={phone}
-                  supplier={trackingDetail.supplier}
-                  onUpdated={async (upd) => {
-                    setTrackingDetail((prev: any) => (prev ? { ...prev, order: upd } : prev));
-                    await load();
-                    if (selectedOrderId) {
-                      const tr = await apiFetch<any>(`/api/v1/orders/${selectedOrderId}/tracking`).catch(() => null);
-                      if (tr) setTrackingDetail(tr);
-                    }
-                  }}
-                />
-              ) : (
-                <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
-                  Select an order to view its live tracking timeline and pickup QR code.
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
+      <OrdersPanel
+        paymentMode={paymentMode}
+        customerPhone={phone}
+        onOrderOrNotificationChange={onOrderOrNotificationChange}
+      />
     </div>
   );
 };

@@ -153,13 +153,15 @@ class MessagingService:
         body: str,
         kind: str = "info",
         ref_id: str | None = None,
+        supplier_id: str | None = None,
+        link_tab: str | None = None,
         phone: str | None = None,
         send_whatsapp: bool = True,
     ) -> dict | None:
         """Create an in-app notification and optionally send a WhatsApp notification via MessagingProvider."""
         notif = None
         if user_id:
-            notif = await self.repo.insert("notifications", {
+            payload = {
                 "user_id": user_id,
                 "kind": kind,
                 "title": title,
@@ -167,7 +169,12 @@ class MessagingService:
                 "ref_id": ref_id,
                 "read": False,
                 "created_at": now_iso(),
-            })
+            }
+            if supplier_id:
+                payload["supplier_id"] = supplier_id
+            if link_tab:
+                payload["link_tab"] = link_tab
+            notif = await self.repo.insert("notifications", payload)
         if send_whatsapp and phone and self.active_provider() is not None:
             try:
                 await self.send_whatsapp(phone, f"{title}\n\n{body}")

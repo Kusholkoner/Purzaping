@@ -9,18 +9,24 @@ import {
   Clock,
   CreditCard,
   Expand,
+  ExternalLink,
   Heart,
   MapPin,
   MessageCircle,
   MessageSquare,
   Mic,
+  Minus,
   Navigation,
+  Package,
   Phone,
+  Plus,
   RefreshCw,
   Scale,
   Search,
   Send,
   ShieldCheck,
+  ShoppingBag,
+  ShoppingCart,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -31,7 +37,10 @@ import {
 } from "lucide-react";
 import { apiFetch } from "../api";
 import {
+  CartSummary,
   ComparisonQuoteItem,
+  DealerAlert,
+  InventoryItem,
   Location,
   MapPayload,
   OrderRecord,
@@ -53,6 +62,10 @@ interface Props {
   resumeSessionId: string | null;
   onClearResume: () => void;
   onOrderOrNotificationChange?: () => void;
+  cart?: CartSummary | null;
+  onRefreshCart?: () => Promise<CartSummary | void>;
+  onOpenCart?: () => void;
+  onNavigateToOrders?: (orderId?: string | null) => void;
 }
 
 function formatCountdown(expiresAt?: string | null, nowMs?: number): { label: string; expired: boolean } {
@@ -87,6 +100,10 @@ export const UserWorkspace: React.FC<Props> = ({
   resumeSessionId,
   onClearResume,
   onOrderOrNotificationChange,
+  cart,
+  onRefreshCart,
+  onOpenCart,
+  onNavigateToOrders,
 }) => {
   const [textQuery, setTextQuery] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -121,12 +138,51 @@ export const UserWorkspace: React.FC<Props> = ({
   const wavRecRef = useRef<WavRecorder | null>(null);
   const [ttsAudioSrc, setTtsAudioSrc] = useState<string | null>(null);
 
-  // Ask availability modal
+  // Ask availability modal (separate WhatsApp + inquiry storage workflow)
   const [askTarget, setAskTarget] = useState<Recommendation | null>(null);
-  const [askChannel, setAskChannel] = useState<"auto" | "click_to_chat">("auto");
+  const [askChannel, setAskChannel] = useState<"auto" | "click_to_chat">("click_to_chat");
+  const [askPartName, setAskPartName] = useState("");
+  const [askProductDetails, setAskProductDetails] = useState("");
+  const [askQuantity, setAskQuantity] = useState<number>(1);
+  const [askCustomerName, setAskCustomerName] = useState("");
+  const [askCustomerPhone, setAskCustomerPhone] = useState("");
   const [askNote, setAskNote] = useState("");
   const [askDelivery, setAskDelivery] = useState(true);
+  const [askResult, setAskResult] = useState<{
+    alert: DealerAlert;
+    whatsapp_message: string;
+    whatsapp_link?: string | null;
+    dealer_phone?: string | null;
+  } | null>(null);
   const [waLinks, setWaLinks] = useState<Record<string, { link: string; messageId: string; confirmed?: boolean }>>({});
+
+  // Individual Product Selection, Catalog Browser & Direct Checkout
+  const [catalogShop, setCatalogShop] = useState<Recommendation | null>(null);
+  const [catalogProducts, setCatalogProducts] = useState<InventoryItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogSearch, setCatalogSearch] = useState("");
+  const [selectedProduct, setSelectedProduct] = useState<{
+    item: InventoryItem;
+    shop: Recommendation;
+    availableStock: number | null;
+    available: boolean;
+    loadingDetail?: boolean;
+  } | null>(null);
+  const [productQty, setProductQty] = useState<number>(1);
+  const [cartAdding, setCartAdding] = useState(false);
+  const [directCheckout, setDirectCheckout] = useState<{
+    item: InventoryItem;
+    shop: Recommendation;
+    quantity: number;
+    fulfilment: "pickup" | "courier";
+    payment: "full" | "partial" | "cash_on_pickup";
+    windowText: string;
+    address: string;
+    customerName: string;
+    customerPhone: string;
+    idemKey: string;
+  } | null>(null);
+  const [createdCheckoutOrders, setCreatedCheckoutOrders] = useState<OrderRecord[]>([]);
 
   // Chat Drawer
   const [chatSupplier, setChatSupplier] = useState<Recommendation | null>(null);
@@ -160,12 +216,47 @@ export const UserWorkspace: React.FC<Props> = ({
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const returnCheckoutId = params.get("checkout_id");
     const returnOrderId = params.get("order_id");
-    if (!returnOrderId) return;
+    if (!returnOrderId && !returnCheckoutId) return;
 
     let cancelled = false;
     (async () => {
       try {
+        if (returnCheckoutId) {
+          const verifyRes = await apiFetch<{
+            status: string;
+            cf_order_status?: string;
+            orders?: OrderRecord[];
+          }>(`/api/v1/checkout/${encodeURIComponent(returnCheckoutId)}/cashfree/verify-status`, {
+            method: "POST",
+          });
+          if (cancelled) return;
+          const ordersList = verifyRes.orders || [];
+          if (ordersList.length > 0) {
+            setCreatedCheckoutOrders(ordersList);
+            setActiveOrder(ordersList[0]);
+            const tr = await apiFetch<any>(`/api/v1/orders/${encodeURIComponent(ordersList[0].id)}/tracking`).catch(
+              () => null
+            );
+            if (!cancelled && tr) {
+              setTrackingDetail(tr);
+              if (tr.order) setActiveOrder(tr.order);
+            }
+          }
+          const label =
+            verifyRes.status === "ok" ? "SUCCESS" : verifyRes.status === "failed" ? "FAILED" : "PENDING";
+          setNotice(
+            `Returned from Cashfree checkout. Verified payment status: ${label}${verifyRes.cf_order_status ? ` (${verifyRes.cf_order_status})` : ""}.`
+          );
+          onOrderOrNotificationChange?.();
+          await onRefreshCart?.();
+          window.history.replaceState({}, "", window.location.pathname);
+          setTimeout(() => orderCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 100);
+          return;
+        }
+
+        if (!returnOrderId) return;
         const verifyRes = await apiFetch<{
           status: string;
           cf_order_status?: string;
@@ -177,7 +268,10 @@ export const UserWorkspace: React.FC<Props> = ({
         if (cancelled) return;
         if (tr) {
           setTrackingDetail(tr);
-          if (tr.order) setActiveOrder(tr.order);
+          if (tr.order) {
+            setActiveOrder(tr.order);
+            setCreatedCheckoutOrders([tr.order]);
+          }
         }
         const label =
           verifyRes.status === "ok"
@@ -189,6 +283,7 @@ export const UserWorkspace: React.FC<Props> = ({
           `Returned from Cashfree checkout. Verified payment status: ${label}${verifyRes.cf_order_status ? ` (${verifyRes.cf_order_status})` : ""}.`
         );
         onOrderOrNotificationChange?.();
+        await onRefreshCart?.();
         window.history.replaceState({}, "", window.location.pathname);
         setTimeout(() => orderCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 100);
       } catch (err: any) {
@@ -366,6 +461,7 @@ export const UserWorkspace: React.FC<Props> = ({
     setLoading(true);
     setNotice(null);
     setRadiusKm(5);
+    setCreatedCheckoutOrders([]);
     setActiveOrder(null);
     setTrackingDetail(null);
     try {
@@ -536,36 +632,253 @@ export const UserWorkspace: React.FC<Props> = ({
     }
   };
 
+  const openAskAvailabilityModal = (shop: Recommendation, item?: InventoryItem | null) => {
+    const defaultPart =
+      item?.part_name || partRequest?.part_name || textQuery.trim() || "Automobile Spare Part";
+    const detailsParts = [
+      item?.model_number || partRequest?.model_number,
+      item?.manufacturer || partRequest?.manufacturer,
+      item?.condition ? `Condition: ${item.condition}` : null,
+      item?.description || null,
+    ].filter(Boolean);
+    setAskTarget(shop);
+    setAskPartName(defaultPart);
+    setAskProductDetails(detailsParts.join(" · "));
+    setAskQuantity(Math.max(1, Number(partRequest?.quantity || 1)));
+    setAskCustomerName(companyName || "");
+    setAskCustomerPhone(contactPhone || "");
+    setAskNote("");
+    setAskResult(null);
+  };
+
   const confirmAskShop = async () => {
     if (!askTarget) return;
+    if (!askPartName.trim()) {
+      setNotice("Please enter the product or spare part name for your availability inquiry.");
+      return;
+    }
     setLoading(true);
     setNotice(null);
     try {
-      const sid = await ensureActiveSession();
-      const res = await apiFetch<any>("/api/v1/communication/ask-shop", {
+      const sid = sessionId || undefined;
+      const res = await apiFetch<{
+        status: string;
+        supplier: any;
+        alert: DealerAlert;
+        message: any;
+        whatsapp_message: string;
+        whatsapp_link?: string | null;
+        dealer_phone?: string | null;
+      }>("/api/v1/communication/ask-shop", {
         method: "POST",
         body: JSON.stringify({
           session_id: sid,
-          supplier_id: askTarget.supplier_id,
+          supplier_id: askTarget.supplier_id || askTarget.id,
           mode: askChannel,
-          company_name: companyName || "Buyer Company",
-          contact_phone: contactPhone || undefined,
+          company_name: askCustomerName.trim() || companyName || "Buyer Company",
+          contact_phone: askCustomerPhone.trim() || contactPhone || undefined,
+          part_name: askPartName.trim(),
+          product_details: askProductDetails.trim() || undefined,
+          quantity: Math.max(1, Number(askQuantity || 1)),
           ask_courier: askDelivery,
-          note: askNote || undefined,
+          note: askNote.trim() || undefined,
         }),
       });
       if (res.whatsapp_link && res.message?.id) {
         setWaLinks((prev) => ({
           ...prev,
-          [askTarget.supplier_id]: { link: res.whatsapp_link, messageId: res.message.id },
+          [askTarget.supplier_id || askTarget.id || ""]: {
+            link: res.whatsapp_link!,
+            messageId: res.message.id,
+          },
         }));
       }
-      setAskTarget(null);
-      setAskNote("");
-      setNotice(`Availability & quote request sent to ${askTarget.name}.`);
-      await refreshSession(sid);
+      setAskResult({
+        alert: res.alert,
+        whatsapp_message: res.whatsapp_message,
+        whatsapp_link: res.whatsapp_link,
+        dealer_phone: res.dealer_phone,
+      });
+      setNotice(
+        `Availability inquiry saved for ${askTarget.name} and added to dealer Quote Requests.`
+      );
+      if (sid) await refreshSession(sid);
+      onOrderOrNotificationChange?.();
     } catch (err: any) {
-      setNotice(err.message);
+      setNotice(err.message || "Could not submit availability inquiry.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openShopCatalog = async (shop: Recommendation) => {
+    const sid = shop.supplier_id || shop.id;
+    if (!sid) return;
+    setCatalogShop(shop);
+    setCatalogProducts(shop.inventory || []);
+    setCatalogSearch("");
+    setCatalogLoading(true);
+    try {
+      const res = await apiFetch<{ supplier: any; products: InventoryItem[] }>(
+        `/api/v1/suppliers/${encodeURIComponent(sid)}/products`
+      );
+      setCatalogProducts(res.products || []);
+      if (res.supplier) {
+        setCatalogShop((prev) => (prev ? { ...prev, ...res.supplier } : shop));
+      }
+    } catch (err: any) {
+      setNotice(err.message || "Failed to load shop catalog.");
+    } finally {
+      setCatalogLoading(false);
+    }
+  };
+
+  const openProductDetail = async (shop: Recommendation, item: InventoryItem) => {
+    const invId = item.inventory_id || item.id;
+    const stock = item.quantity != null ? Number(item.quantity) : null;
+    const available = item.available ?? (stock === null ? true : stock > 0);
+    setProductQty(1);
+    setSelectedProduct({
+      item,
+      shop,
+      availableStock: stock,
+      available,
+      loadingDetail: Boolean(invId),
+    });
+    if (!invId) return;
+    try {
+      const res = await apiFetch<{
+        product: InventoryItem & { available_stock?: number | null; available?: boolean };
+        dealer: any;
+      }>(`/api/v1/products/${encodeURIComponent(invId)}`);
+      setSelectedProduct((prev) => {
+        if (!prev) return prev;
+        const freshItem = res.product || prev.item;
+        const freshDealer = res.dealer ? { ...prev.shop, ...res.dealer } : prev.shop;
+        const freshStock =
+          freshItem.available_stock != null
+            ? Number(freshItem.available_stock)
+            : freshItem.quantity != null
+              ? Number(freshItem.quantity)
+              : prev.availableStock;
+        return {
+          item: freshItem,
+          shop: freshDealer,
+          availableStock: freshStock,
+          available: freshItem.available ?? (freshStock === null ? true : freshStock > 0),
+          loadingDetail: false,
+        };
+      });
+    } catch {
+      setSelectedProduct((prev) => (prev ? { ...prev, loadingDetail: false } : null));
+    }
+  };
+
+  const handleAddToCart = async (shop: Recommendation, item: InventoryItem, qty: number = 1) => {
+    const invId = item.inventory_id || item.id;
+    if (!invId) {
+      setNotice("This item is an external listing without live stock. Use Ask Availability instead.");
+      return;
+    }
+    if (item.unit_price == null || Number(item.unit_price) <= 0) {
+      openAskAvailabilityModal(shop, item);
+      return;
+    }
+    setCartAdding(true);
+    setNotice(null);
+    try {
+      await apiFetch("/api/v1/cart/items", {
+        method: "POST",
+        body: JSON.stringify({ inventory_id: invId, quantity: Math.max(1, qty) }),
+      });
+      await onRefreshCart?.();
+      setNotice(`Added ${qty} x ${item.part_name} to cart.`);
+    } catch (err: any) {
+      setNotice(err.message || "Could not add item to cart.");
+    } finally {
+      setCartAdding(false);
+    }
+  };
+
+  const openDirectCheckout = (shop: Recommendation, item: InventoryItem, qty: number = 1) => {
+    const invId = item.inventory_id || item.id;
+    if (!invId || item.unit_price == null || Number(item.unit_price) <= 0) {
+      openAskAvailabilityModal(shop, item);
+      return;
+    }
+    const maxStock = item.quantity != null ? Number(item.quantity) : null;
+    if (maxStock !== null && maxStock <= 0) {
+      setNotice(`${item.part_name} is out of stock. Use Ask Availability to request restock.`);
+      return;
+    }
+    const clampedQty = maxStock !== null ? Math.max(1, Math.min(qty, maxStock)) : Math.max(1, qty);
+    const rand =
+      typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : `${Date.now()}`;
+    setDirectCheckout({
+      item,
+      shop,
+      quantity: clampedQty,
+      fulfilment: "pickup",
+      payment: shop.accepts_cash_on_pickup ? "cash_on_pickup" : "full",
+      windowText: shop.pickup_window_text || "Mon–Sat, 9:30 AM – 7:00 PM",
+      address: deliveryAddress,
+      customerName: companyName || "",
+      customerPhone: contactPhone || "",
+      idemKey: `buy-${invId.slice(0, 8)}-${clampedQty}-${rand}`,
+    });
+    setSelectedProduct(null);
+  };
+
+  const submitDirectPurchase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!directCheckout || loading) return;
+    const invId = directCheckout.item.inventory_id || directCheckout.item.id;
+    if (!invId) return;
+    setLoading(true);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{
+        status: string;
+        orders: OrderRecord[];
+        order: OrderRecord;
+        checkout_id?: string | null;
+        total_payable_now: number;
+      }>("/api/v1/orders/purchase", {
+        method: "POST",
+        body: JSON.stringify({
+          source: "buy_now",
+          items: [{ inventory_id: invId, quantity: directCheckout.quantity }],
+          fulfilment_type: directCheckout.fulfilment,
+          payment_option: directCheckout.payment,
+          pickup_window: directCheckout.fulfilment === "pickup" ? directCheckout.windowText : undefined,
+          delivery_address: directCheckout.fulfilment === "courier" ? directCheckout.address : undefined,
+          customer_name: directCheckout.customerName.trim() || undefined,
+          customer_phone: directCheckout.customerPhone.trim() || undefined,
+          idempotency_key: directCheckout.idemKey,
+        }),
+      });
+      const order = res.order;
+      setCreatedCheckoutOrders(res.orders || [order]);
+      setActiveOrder(order);
+      setDirectCheckout(null);
+      if (directCheckout.payment === "cash_on_pickup") {
+        setNotice(`Pickup order ${order.order_code || order.id.slice(0, 8)} confirmed (Cash on Pickup).`);
+      } else if (paymentMode === "demo") {
+        setDemoPayOrder(order);
+      } else {
+        setNotice(
+          `Order ${order.order_code || order.id.slice(0, 8)} created (Status: PENDING). Click "Pay Now" below to pay via Cashfree Sandbox.`
+        );
+        setTimeout(() => orderCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 100);
+      }
+      const tr = await apiFetch<any>(`/api/v1/orders/${order.id}/tracking`).catch(() => null);
+      if (tr) {
+        setTrackingDetail(tr);
+        if (tr.order) setActiveOrder(tr.order);
+      }
+      onOrderOrNotificationChange?.();
+    } catch (err: any) {
+      setNotice(err.message || "Could not place order.");
     } finally {
       setLoading(false);
     }
@@ -1234,22 +1547,112 @@ export const UserWorkspace: React.FC<Props> = ({
                     </div>
 
                     {s.inventory && s.inventory.length > 0 && (
-                      <div className="mt-2.5 ml-6 rounded-xl bg-emerald-50/60 border border-emerald-200/70 px-3 py-2 space-y-1">
-                        {s.inventory.slice(0, 2).map((inv, invIdx) => (
-                          <div key={invIdx} className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-800">
-                            <span className="truncate">
-                              {inv.part_name} {inv.model_number ? `(${inv.model_number})` : ""}
-                            </span>
-                            <span className="font-semibold shrink-0 tabular-nums">
-                              {inv.quantity != null ? `${inv.quantity} pcs` : "In stock"} ·{" "}
-                              {inv.unit_price != null ? `₹${inv.unit_price}` : "Price on req."}
-                            </span>
-                          </div>
-                        ))}
-                        {s.inventory.length > 2 && (
-                          <div className="text-[10px] font-medium text-emerald-700">
-                            +{s.inventory.length - 2} more matching item(s)
-                          </div>
+                      <div
+                        className="mt-2.5 ml-6 rounded-xl bg-emerald-50/50 border border-emerald-200/80 p-2 space-y-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="flex items-center justify-between px-1 text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
+                          <span>Listed Products (Click item for details)</span>
+                          {s.total_products_count && s.total_products_count > s.inventory.length ? (
+                            <button
+                              type="button"
+                              onClick={() => openShopCatalog(s)}
+                              className="text-blue-700 hover:underline font-semibold normal-case"
+                            >
+                              Browse all {s.total_products_count} items
+                            </button>
+                          ) : null}
+                        </div>
+                        {s.inventory.slice(0, 3).map((inv, invIdx) => {
+                          const invId = inv.inventory_id || inv.id;
+                          const inStock = inv.quantity == null || Number(inv.quantity) > 0;
+                          const canPurchase = Boolean(invId) && inv.unit_price != null && Number(inv.unit_price) > 0 && inStock;
+                          return (
+                            <div
+                              key={invId || invIdx}
+                              onClick={() => openProductDetail(s, inv)}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  openProductDetail(s, inv);
+                                }
+                              }}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-100 bg-white px-2.5 py-2 text-xs text-slate-800 hover:border-blue-300 hover:bg-blue-50/40 cursor-pointer transition"
+                            >
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                {inv.image_url ? (
+                                  <img
+                                    src={inv.image_url}
+                                    alt={inv.part_name}
+                                    onError={(e) => {
+                                      (e.currentTarget as HTMLImageElement).style.display = "none";
+                                    }}
+                                    className="h-8 w-8 rounded-md object-cover border border-slate-200 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="h-8 w-8 rounded-md bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                                    <Package className="h-4 w-4" />
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-slate-900 truncate">
+                                    {inv.part_name} {inv.model_number ? `(${inv.model_number})` : ""}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                                    <span className="capitalize">{inv.condition || "new"}</span>
+                                    <span>·</span>
+                                    <span className={inStock ? "text-emerald-700 font-medium" : "text-red-600 font-medium"}>
+                                      {inv.quantity != null ? (inv.quantity > 0 ? `${inv.quantity} pcs left` : "Out of stock") : "In stock"}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                                <span className="font-bold text-slate-900 tabular-nums mr-1">
+                                  {inv.unit_price != null ? `₹${Number(inv.unit_price).toLocaleString()}` : "Price on req."}
+                                </span>
+                                {canPurchase ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAddToCart(s, inv, 1)}
+                                      disabled={cartAdding}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-50"
+                                      title="Add to Cart"
+                                    >
+                                      <ShoppingCart className="h-3 w-3 text-blue-600" /> + Cart
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openDirectCheckout(s, inv, 1)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                                    >
+                                      Buy Now
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => openAskAvailabilityModal(s, inv)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                                  >
+                                    Ask Availability
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {(s.inventory.length > 3 || (s.total_products_count && s.total_products_count > 3)) && (
+                          <button
+                            type="button"
+                            onClick={() => openShopCatalog(s)}
+                            className="w-full rounded-lg border border-emerald-200 bg-white py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50 transition"
+                          >
+                            View Full Catalog ({s.total_products_count || s.inventory.length} products)
+                          </button>
                         )}
                       </div>
                     )}
@@ -1278,13 +1681,34 @@ export const UserWorkspace: React.FC<Props> = ({
                       className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs pl-0 sm:pl-6"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <button
-                        type="button"
-                        onClick={() => setAskTarget(s)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 font-semibold text-white hover:bg-blue-700 shadow-xs transition"
-                      >
-                        <Send className="h-3.5 w-3.5" /> Ask Availability
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {s.source !== "google_maps" && (
+                          <button
+                            type="button"
+                            onClick={() => openShopCatalog(s)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 font-semibold text-white hover:bg-slate-800 shadow-xs transition"
+                          >
+                            <ShoppingBag className="h-3.5 w-3.5" /> Browse Products
+                            {s.total_products_count ? ` (${s.total_products_count})` : ""}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openAskAvailabilityModal(s)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 font-semibold text-white hover:bg-blue-700 shadow-xs transition"
+                        >
+                          <Send className="h-3.5 w-3.5" /> Ask Availability
+                        </button>
+                        {cart && cart.total_units > 0 && onOpenCart && (
+                          <button
+                            type="button"
+                            onClick={onOpenCart}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 font-semibold text-blue-800 hover:bg-blue-100"
+                          >
+                            <ShoppingCart className="h-3.5 w-3.5" /> Cart ({cart.total_units})
+                          </button>
+                        )}
+                      </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
@@ -1668,7 +2092,7 @@ export const UserWorkspace: React.FC<Props> = ({
                         type="button"
                         onClick={() => {
                           const target = sortedShops.find((x) => (x.supplier_id || x.id) === item.supplier_id);
-                          if (target) setAskTarget(target);
+                          if (target) openAskAvailabilityModal(target);
                         }}
                         className="w-full rounded-xl border border-red-200 bg-white py-2 font-semibold text-red-700 hover:bg-red-50"
                       >
@@ -1706,7 +2130,43 @@ export const UserWorkspace: React.FC<Props> = ({
 
       {/* Active Order Confirmation & Real-Time Tracking */}
       {activeOrder && (
-        <div ref={orderCardRef}>
+        <div ref={orderCardRef} className="space-y-3">
+          {createdCheckoutOrders.length > 1 && (
+            <div className="rounded-2xl border border-blue-200 bg-blue-50/70 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-semibold text-blue-900">
+                Multi-dealer checkout created {createdCheckoutOrders.length} orders:
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {createdCheckoutOrders.map((ord) => (
+                  <button
+                    key={ord.id}
+                    type="button"
+                    onClick={async () => {
+                      setActiveOrder(ord);
+                      const tr = await apiFetch<any>(`/api/v1/orders/${ord.id}/tracking`).catch(() => null);
+                      if (tr) setTrackingDetail(tr);
+                    }}
+                    className={`rounded-lg px-2.5 py-1 font-semibold border ${
+                      activeOrder.id === ord.id
+                        ? "border-slate-900 bg-slate-900 text-white"
+                        : "border-blue-200 bg-white text-blue-900 hover:bg-blue-50"
+                    }`}
+                  >
+                    {ord.supplier_name || ord.order_code || ord.id.slice(0, 8)}
+                  </button>
+                ))}
+                {onNavigateToOrders && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateToOrders(activeOrder.id)}
+                    className="rounded-lg bg-blue-600 px-2.5 py-1 font-semibold text-white hover:bg-blue-700"
+                  >
+                    View All in Orders
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <OrderTrackingCard
             order={trackingDetail?.order || activeOrder}
             paymentMode={paymentMode}
@@ -1715,11 +2175,26 @@ export const UserWorkspace: React.FC<Props> = ({
             supplier={trackingDetail?.supplier}
             onUpdated={async (upd) => {
               setActiveOrder(upd);
+              setCreatedCheckoutOrders((prev) =>
+                prev.map((x) => (x.id === upd.id ? upd : x))
+              );
               setTrackingDetail((prev: any) => (prev ? { ...prev, order: upd } : { order: upd }));
               if (sessionId) await refreshSession(sessionId);
+              await onRefreshCart?.();
               onOrderOrNotificationChange?.();
             }}
           />
+          {onNavigateToOrders && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => onNavigateToOrders(activeOrder.id)}
+                className="text-xs font-semibold text-blue-600 hover:underline"
+              >
+                Open persistent Order History &amp; Live Tracking →
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1949,57 +2424,801 @@ export const UserWorkspace: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Ask Availability Modal */}
-      {askTarget && (
+      {/* Shop Product Catalog Modal */}
+      {catalogShop && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-slate-900">Ask Availability — {askTarget.name}</h3>
-              <button onClick={() => setAskTarget(null)}>
+          <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white shadow-2xl overflow-hidden">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 bg-slate-50">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-bold text-slate-900 text-base">{catalogShop.name} — Product Catalog</h3>
+                  <VerifiedBadge
+                    verified={Boolean(catalogShop.verified_supplier || catalogShop.verified)}
+                    badge={catalogShop.verification_badge}
+                    compact
+                  />
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {catalogShop.address || "Registered Dealership"} · Click any part for full details or purchase directly
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCatalogShop(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                  placeholder="Filter parts by name, part number, or brand..."
+                  className="w-full rounded-xl border border-slate-200 pl-8 pr-3 py-1.5 text-xs outline-none focus:border-blue-500"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const shop = catalogShop;
+                  setCatalogShop(null);
+                  openAskAvailabilityModal(shop);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+              >
+                <Send className="h-3 w-3" /> Part not listed? Ask Availability
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-2.5">
+              {catalogLoading ? (
+                <div className="py-10 text-center text-xs text-slate-500">Loading dealership catalog...</div>
+              ) : (
+                catalogProducts
+                  .filter((p) => {
+                    const q = catalogSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return `${p.part_name || ""} ${p.model_number || ""} ${p.manufacturer || ""} ${p.category || ""}`
+                      .toLowerCase()
+                      .includes(q);
+                  })
+                  .map((p) => {
+                    const pid = p.inventory_id || p.id || p.part_name;
+                    const inStock = p.quantity == null || Number(p.quantity) > 0;
+                    const canPurchase = Boolean(p.inventory_id || p.id) && p.unit_price != null && Number(p.unit_price) > 0 && inStock;
+                    return (
+                      <div
+                        key={pid}
+                        onClick={() => openProductDetail(catalogShop, p)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            openProductDetail(catalogShop, p);
+                          }
+                        }}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 hover:border-blue-300 hover:bg-blue-50/30 cursor-pointer transition"
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          {p.image_url ? (
+                            <img
+                              src={p.image_url}
+                              alt={p.part_name}
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).style.display = "none";
+                              }}
+                              className="h-12 w-12 rounded-xl object-cover border border-slate-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="h-12 w-12 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                              <Package className="h-5 w-5" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-slate-900 truncate">{p.part_name}</div>
+                            <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
+                              {p.manufacturer && <span>{p.manufacturer}</span>}
+                              {p.model_number && <span className="font-mono text-[11px]">{p.model_number}</span>}
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
+                                {p.condition || "new"}
+                              </span>
+                            </div>
+                            <div className="text-[11px] mt-0.5">
+                              <span className={inStock ? "text-emerald-700 font-semibold" : "text-red-600 font-semibold"}>
+                                {p.quantity != null ? (p.quantity > 0 ? `${p.quantity} pcs available` : "Out of stock") : "In stock"}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <div className="text-right mr-2">
+                            <div className="text-sm font-bold text-slate-900 tabular-nums">
+                              {p.unit_price != null ? `₹${Number(p.unit_price).toLocaleString()}` : "Price on req."}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openProductDetail(catalogShop, p)}
+                            className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Details
+                          </button>
+                          {canPurchase ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleAddToCart(catalogShop, p, 1)}
+                                disabled={cartAdding}
+                                className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                              >
+                                <ShoppingCart className="h-3.5 w-3.5" /> Add
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openDirectCheckout(catalogShop, p, 1)}
+                                className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                              >
+                                Buy Now
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const shop = catalogShop;
+                                setCatalogShop(null);
+                                openAskAvailabilityModal(shop, p);
+                              }}
+                              className="rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                            >
+                              Ask Availability
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+              )}
+              {!catalogLoading && catalogProducts.length === 0 && (
+                <div className="py-10 text-center text-xs text-slate-500">
+                  No products listed in this dealership's digital catalog yet. Use Ask Availability to inquire directly.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Individual Product Details Modal */}
+      {selectedProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                {selectedProduct.item.image_url ? (
+                  <img
+                    src={selectedProduct.item.image_url}
+                    alt={selectedProduct.item.part_name}
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.display = "none";
+                    }}
+                    className="h-16 w-16 rounded-xl object-cover border border-slate-200 shrink-0"
+                  />
+                ) : (
+                  <div className="h-16 w-16 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                    <Package className="h-7 w-7" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+                    {selectedProduct.item.condition || "new"} · {selectedProduct.item.category || "Spare Part"}
+                  </span>
+                  <h3 className="font-bold text-slate-900 text-base mt-1">{selectedProduct.item.part_name}</h3>
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    {selectedProduct.item.manufacturer ? `${selectedProduct.item.manufacturer}` : ""}
+                    {selectedProduct.item.manufacturer && selectedProduct.item.model_number ? " · " : ""}
+                    {selectedProduct.item.model_number ? `Part # ${selectedProduct.item.model_number}` : ""}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedProduct(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900 flex items-center gap-1.5">
+                  <Store className="h-3.5 w-3.5 text-slate-500" /> {selectedProduct.shop.name}
+                </span>
+                <VerifiedBadge
+                  verified={Boolean(selectedProduct.shop.verified_supplier || selectedProduct.shop.verified)}
+                  badge={selectedProduct.shop.verification_badge}
+                  compact
+                />
+              </div>
+              {selectedProduct.shop.address && (
+                <div className="text-slate-600">{selectedProduct.shop.address}</div>
+              )}
+              <div className="text-slate-500">
+                Pickup: {selectedProduct.shop.pickup_window_text || "Mon–Sat, 9:30 AM – 7:00 PM"} ·{" "}
+                {selectedProduct.shop.offers_delivery !== false
+                  ? `Delivery available${selectedProduct.shop.default_delivery_fee ? ` (~₹${selectedProduct.shop.default_delivery_fee})` : ""}`
+                  : "Store pickup only"}
+              </div>
+            </div>
+
+            <div className="text-xs text-slate-700 leading-relaxed bg-white rounded-xl border border-slate-200 p-3">
+              <div className="font-semibold text-slate-900 mb-1">Description</div>
+              <p className="text-slate-600">
+                {selectedProduct.item.description ||
+                  `${selectedProduct.item.part_name}${selectedProduct.item.manufacturer ? ` by ${selectedProduct.item.manufacturer}` : ""} — genuine spare part listed by ${selectedProduct.shop.name}.`}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 p-3.5 text-xs">
+              <div>
+                <div className="text-slate-500">Price</div>
+                <div className="text-lg font-bold text-slate-900 tabular-nums">
+                  {selectedProduct.item.unit_price != null
+                    ? `₹${Number(selectedProduct.item.unit_price).toLocaleString()}`
+                    : "Price on Request"}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Availability &amp; Stock</div>
+                <div
+                  className={`text-sm font-bold mt-0.5 ${
+                    selectedProduct.available ? "text-emerald-700" : "text-red-600"
+                  }`}
+                >
+                  {selectedProduct.loadingDetail
+                    ? "Checking live stock..."
+                    : selectedProduct.available
+                      ? selectedProduct.availableStock != null
+                        ? `${selectedProduct.availableStock} pcs in stock`
+                        : "In stock"
+                      : "Out of stock"}
+                </div>
+              </div>
+            </div>
+
+            {selectedProduct.available &&
+            selectedProduct.item.unit_price != null &&
+            Number(selectedProduct.item.unit_price) > 0 &&
+            (selectedProduct.item.inventory_id || selectedProduct.item.id) ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs">
+                  <span className="font-semibold text-slate-700">Quantity</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setProductQty((q) => Math.max(1, q - 1))}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-50"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={selectedProduct.availableStock ?? 999}
+                      value={productQty}
+                      onChange={(e) => {
+                        const raw = Math.max(1, Number(e.target.value) || 1);
+                        const max = selectedProduct.availableStock ?? 999;
+                        setProductQty(Math.min(max, raw));
+                      }}
+                      className="w-14 rounded-lg border border-slate-200 py-1 text-center font-bold text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const max = selectedProduct.availableStock ?? 999;
+                        setProductQty((q) => Math.min(max, q + 1));
+                      }}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-xs px-1">
+                  <span className="text-slate-500">Subtotal ({productQty} pcs)</span>
+                  <span className="text-base font-bold text-slate-900 tabular-nums">
+                    ₹{(Number(selectedProduct.item.unit_price) * productQty).toLocaleString()}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={cartAdding}
+                    onClick={async () => {
+                      await handleAddToCart(selectedProduct.shop, selectedProduct.item, productQty);
+                      setSelectedProduct(null);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-900 bg-white py-2.5 text-xs font-semibold text-slate-900 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <ShoppingCart className="h-4 w-4" />
+                    {cartAdding ? "Adding..." : "Add to Cart"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDirectCheckout(selectedProduct.shop, selectedProduct.item, productQty)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+                  >
+                    <CreditCard className="h-4 w-4" /> Buy Now
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 space-y-2.5 text-xs">
+                <div className="text-amber-900 font-medium">
+                  This part is currently unavailable for direct online checkout. Use Ask Availability to request live stock and pricing via WhatsApp.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { shop, item } = selectedProduct;
+                    setSelectedProduct(null);
+                    openAskAvailabilityModal(shop, item);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700"
+                >
+                  <Send className="h-3.5 w-3.5" /> Ask Availability on WhatsApp
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Direct Product Buy Now Checkout Modal */}
+      {directCheckout && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <form
+            onSubmit={submitDirectPurchase}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-bold text-slate-900 text-base">
+                    Buy Now — {directCheckout.shop.name}
+                  </h3>
+                  {paymentMode === "demo" ? (
+                    <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">
+                      Demo mode
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-blue-800">
+                      Cashfree Sandbox
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {directCheckout.item.part_name} · ₹{Number(directCheckout.item.unit_price || 0).toLocaleString()} each
+                </p>
+              </div>
+              <button type="button" onClick={() => setDirectCheckout(null)}>
                 <X className="h-4 w-4 text-slate-400" />
               </button>
             </div>
-            <p className="text-xs text-slate-600 bg-slate-50 rounded-xl p-3 border border-slate-100">
-              Send your part request ({partRequest?.part_name || textQuery || "Car / Spare Part"}) via WhatsApp and notify the shop to reply with price, condition, and pickup/delivery availability.
-            </p>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-medium text-slate-600 mb-1">WhatsApp Delivery Method</label>
-                <select
-                  value={askChannel}
-                  onChange={(e) => setAskChannel(e.target.value as any)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 bg-white text-sm"
+
+            <div className="flex items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2 text-xs">
+              <span className="font-semibold text-slate-700">Quantity</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDirectCheckout((prev) =>
+                      prev ? { ...prev, quantity: Math.max(1, prev.quantity - 1) } : prev
+                    )
+                  }
+                  className="rounded-lg border border-slate-200 p-1 hover:bg-slate-50"
                 >
-                  <option value="auto">Official WhatsApp Business + In-App Alert</option>
-                  <option value="click_to_chat">Open WhatsApp Web / App Directly</option>
-                </select>
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <span className="w-8 text-center font-bold">{directCheckout.quantity}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDirectCheckout((prev) => {
+                      if (!prev) return prev;
+                      const max = prev.item.quantity != null ? Number(prev.item.quantity) : 999;
+                      return { ...prev, quantity: Math.min(max, prev.quantity + 1) };
+                    })
+                  }
+                  className="rounded-lg border border-slate-200 p-1 hover:bg-slate-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
               </div>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" checked={askDelivery} onChange={(e) => setAskDelivery(e.target.checked)} />
-                <span>Request delivery fee &amp; ETA along with pickup window</span>
-              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               <div>
-                <label className="block font-medium text-slate-600 mb-1">Optional Note</label>
+                <label className="block font-semibold text-slate-700 mb-1">Your Name / Company</label>
                 <input
-                  value={askNote}
-                  onChange={(e) => setAskNote(e.target.value)}
-                  placeholder="Need today if available"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  value={directCheckout.customerName}
+                  onChange={(e) =>
+                    setDirectCheckout((prev) => (prev ? { ...prev, customerName: e.target.value } : prev))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Contact Phone *</label>
+                <input
+                  required
+                  value={directCheckout.customerPhone}
+                  onChange={(e) =>
+                    setDirectCheckout((prev) => (prev ? { ...prev, customerPhone: e.target.value } : prev))
+                  }
+                  placeholder="98XXXXXXXX"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2"
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setAskTarget(null)} className="rounded-xl border px-4 py-2 text-xs">
-                Cancel
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() =>
+                  setDirectCheckout((prev) => (prev ? { ...prev, fulfilment: "pickup" } : prev))
+                }
+                className={`rounded-xl border p-3 text-left transition ${
+                  directCheckout.fulfilment === "pickup"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-slate-50"
+                }`}
+              >
+                <div className="font-semibold flex items-center gap-1.5">
+                  <Navigation className="h-3.5 w-3.5" /> Store Pickup
+                </div>
+                <div
+                  className={`text-[11px] mt-0.5 ${
+                    directCheckout.fulfilment === "pickup" ? "text-slate-300" : "text-slate-500"
+                  }`}
+                >
+                  ₹0 shipping · Collect at shop
+                </div>
               </button>
               <button
-                onClick={confirmAskShop}
-                disabled={loading}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                type="button"
+                disabled={directCheckout.shop.offers_delivery === false}
+                onClick={() =>
+                  setDirectCheckout((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          fulfilment: "courier",
+                          payment: prev.payment === "cash_on_pickup" ? "full" : prev.payment,
+                        }
+                      : prev
+                  )
+                }
+                className={`rounded-xl border p-3 text-left transition disabled:opacity-40 ${
+                  directCheckout.fulfilment === "courier"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-slate-50"
+                }`}
               >
-                <Check className="h-3.5 w-3.5" /> Send Request
+                <div className="font-semibold flex items-center gap-1.5">
+                  <Truck className="h-3.5 w-3.5" /> Local Delivery
+                </div>
+                <div
+                  className={`text-[11px] mt-0.5 ${
+                    directCheckout.fulfilment === "courier" ? "text-slate-300" : "text-slate-500"
+                  }`}
+                >
+                  Fee ₹{Number(directCheckout.shop.default_delivery_fee || 0).toLocaleString()}
+                </div>
               </button>
             </div>
+
+            {directCheckout.fulfilment === "pickup" ? (
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-2">
+                <div>
+                  <span className="font-semibold text-slate-700">Shop Address:</span>{" "}
+                  {directCheckout.shop.address || "Verified dealership pickup counter"}
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Preferred Pickup Window</label>
+                  <input
+                    value={directCheckout.windowText}
+                    onChange={(e) =>
+                      setDirectCheckout((prev) => (prev ? { ...prev, windowText: e.target.value } : prev))
+                    }
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs space-y-1">
+                <label className="block font-semibold text-slate-700">Delivery Address *</label>
+                <input
+                  required
+                  value={directCheckout.address}
+                  onChange={(e) =>
+                    setDirectCheckout((prev) => (prev ? { ...prev, address: e.target.value } : prev))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+            )}
+
+            <div className="space-y-2 text-xs">
+              <div className="font-semibold text-slate-700">Payment Method</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDirectCheckout((prev) => (prev ? { ...prev, payment: "full" } : prev))
+                  }
+                  className={`rounded-xl border p-2.5 text-left ${
+                    directCheckout.payment === "full"
+                      ? "border-blue-600 bg-blue-50 text-blue-900 font-semibold"
+                      : "border-slate-200"
+                  }`}
+                >
+                  <div>Full Online</div>
+                  <div className="text-[11px] text-slate-500">
+                    {paymentMode === "demo" ? "Demo 100%" : "Cashfree 100%"}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDirectCheckout((prev) => (prev ? { ...prev, payment: "partial" } : prev))
+                  }
+                  className={`rounded-xl border p-2.5 text-left ${
+                    directCheckout.payment === "partial"
+                      ? "border-blue-600 bg-blue-50 text-blue-900 font-semibold"
+                      : "border-slate-200"
+                  }`}
+                >
+                  <div>Partial Advance</div>
+                  <div className="text-[11px] text-slate-500">
+                    {directCheckout.shop.partial_payment_pct || 20}% online
+                  </div>
+                </button>
+                {directCheckout.fulfilment === "pickup" && directCheckout.shop.accepts_cash_on_pickup && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDirectCheckout((prev) => (prev ? { ...prev, payment: "cash_on_pickup" } : prev))
+                    }
+                    className={`rounded-xl border p-2.5 text-left ${
+                      directCheckout.payment === "cash_on_pickup"
+                        ? "border-emerald-600 bg-emerald-50 text-emerald-900 font-semibold"
+                        : "border-slate-200"
+                    }`}
+                  >
+                    <div>Cash on Pickup</div>
+                    <div className="text-[11px] text-slate-500">Pay at counter</div>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-900 text-white p-3.5 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-slate-400">Backend-Validated Total</div>
+                <div className="text-base font-bold tabular-nums">
+                  ₹
+                  {(
+                    Number(directCheckout.item.unit_price || 0) * directCheckout.quantity +
+                    (directCheckout.fulfilment === "courier"
+                      ? Number(directCheckout.shop.default_delivery_fee || 0)
+                      : 0)
+                  ).toLocaleString()}
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                <CreditCard className="h-4 w-4" />
+                {loading
+                  ? "Placing Order..."
+                  : directCheckout.payment === "cash_on_pickup"
+                    ? "Confirm Pickup Order"
+                    : paymentMode === "demo"
+                      ? "Proceed to Demo Pay"
+                      : "Place Order & Pay via Cashfree"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Ask Availability Modal (Separate Inquiry + WhatsApp Workflow) */}
+      {askTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-slate-900">Ask Availability — {askTarget.name}</h3>
+                <p className="text-[11px] text-slate-500">
+                  For unavailable or unlisted spare parts. Saves inquiry in backend before opening WhatsApp.
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setAskTarget(null);
+                  setAskResult(null);
+                }}
+              >
+                <X className="h-4 w-4 text-slate-400" />
+              </button>
+            </div>
+
+            {askResult ? (
+              <div className="space-y-3 text-xs">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-emerald-900 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                    Inquiry Saved (ID: {askResult.alert.id.slice(0, 8)})
+                  </div>
+                  <div>
+                    Recorded in PartsFinder database and sent to {askTarget.name}&apos;s Quote Requests section.
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+                  <div className="font-semibold text-slate-700">Generated WhatsApp Message Preview</div>
+                  <pre className="whitespace-pre-wrap font-sans text-xs text-slate-800 leading-relaxed">
+                    {askResult.whatsapp_message}
+                  </pre>
+                </div>
+
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                  Clicking Open WhatsApp Web opens your WhatsApp client with this prefilled message. WhatsApp delivery is not marked confirmed automatically; your inquiry remains tracked in Orders → Inquiries.
+                </div>
+
+                <div className="flex flex-wrap justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAskTarget(null);
+                      setAskResult(null);
+                    }}
+                    className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                  >
+                    Done
+                  </button>
+                  {askResult.whatsapp_link ? (
+                    <a
+                      href={askResult.whatsapp_link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      <MessageCircle className="h-4 w-4" /> Open WhatsApp Web
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : (
+                    <span className="inline-flex items-center rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-600">
+                      Dealer WhatsApp number unavailable — inquiry saved in dealer dashboard.
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Product / Part Name *</label>
+                    <input
+                      value={askPartName}
+                      onChange={(e) => setAskPartName(e.target.value)}
+                      placeholder="e.g. Car Front Brake Pad Set"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Part Details / Vehicle / Model
+                      </label>
+                      <input
+                        value={askProductDetails}
+                        onChange={(e) => setAskProductDetails(e.target.value)}
+                        placeholder="Part no., OEM/brand, year, condition"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Required Qty *</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={askQuantity}
+                        onChange={(e) => setAskQuantity(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Customer / Company Name</label>
+                      <input
+                        value={askCustomerName}
+                        onChange={(e) => setAskCustomerName(e.target.value)}
+                        placeholder="Your name or business"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Customer Contact Phone</label>
+                      <input
+                        value={askCustomerPhone}
+                        onChange={(e) => setAskCustomerPhone(e.target.value)}
+                        placeholder="Mobile / WhatsApp number"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Customer Message / Note</label>
+                    <textarea
+                      rows={2}
+                      value={askNote}
+                      onChange={(e) => setAskNote(e.target.value)}
+                      placeholder="Need today if available. Please confirm condition and pickup window."
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-600 mb-1">WhatsApp Delivery Method</label>
+                    <select
+                      value={askChannel}
+                      onChange={(e) => setAskChannel(e.target.value as any)}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 bg-white text-xs"
+                    >
+                      <option value="click_to_chat">Save Inquiry &amp; Open WhatsApp Web (Prefilled)</option>
+                      <option value="auto">Official WhatsApp Business + In-App Alert + Web Link</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={askDelivery} onChange={(e) => setAskDelivery(e.target.checked)} />
+                    <span>Also ask for delivery fee &amp; ETA along with pickup availability</span>
+                  </label>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    onClick={() => {
+                      setAskTarget(null);
+                      setAskResult(null);
+                    }}
+                    className="rounded-xl border px-4 py-2 text-xs"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={confirmAskShop}
+                    disabled={loading}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {loading ? "Saving Inquiry..." : "Save Inquiry & Generate WhatsApp"}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

@@ -119,21 +119,22 @@ export const PickupQrCode: React.FC<{ value: string; size?: number }> = ({ value
 };
 
 const CANONICAL_STAGES = [
-  { key: "quote_requested", label: "Quote Requested" },
-  { key: "quote_received", label: "Quote Received" },
   { key: "order_placed", label: "Order Placed" },
-  { key: "fulfillment", label: "Ready / Out for Delivery" },
-  { key: "completed", label: "Completed" },
+  { key: "payment_confirmed", label: "Payment Confirmed" },
+  { key: "accepted", label: "Order Accepted" },
+  { key: "processing", label: "Processing" },
+  { key: "fulfillment", label: "Shipped / Ready" },
+  { key: "completed", label: "Delivered" },
 ];
 
-function stageIndex(stage?: string): number {
-  if (!stage) return 2;
-  if (stage === "quote_requested") return 0;
-  if (stage === "quote_received") return 1;
-  if (stage === "order_placed") return 2;
-  if (stage === "ready_for_pickup" || stage === "out_for_delivery") return 3;
-  if (stage === "completed") return 4;
-  return 2;
+function stageIndex(stage?: string, isPaidOrConfirmed?: boolean): number {
+  if (stage === "completed") return 5;
+  if (stage === "ready_for_pickup" || stage === "out_for_delivery") return 4;
+  if (stage === "processing") return 3;
+  if (stage === "accepted") return 2;
+  if (stage === "payment_confirmed") return 1;
+  if (stage === "order_placed") return isPaidOrConfirmed ? 1 : 0;
+  return isPaidOrConfirmed ? 1 : 0;
 }
 
 export function buildWhatsappLink(phone?: string | null, text?: string): string | null {
@@ -162,7 +163,8 @@ export const OrderTrackingCard: React.FC<{
     verification_badge?: string | null;
   } | null;
   onUpdated?: (updatedOrder: OrderRecord) => void;
-}> = ({ order, paymentMode, customerPhone, onPayDemo, supplier, onUpdated }) => {
+  onRefresh?: () => void;
+}> = ({ order, paymentMode, customerPhone, onPayDemo, supplier, onUpdated, onRefresh }) => {
   const [cancelling, setCancelling] = useState(false);
   const [cancelMsg, setCancelMsg] = useState<string | null>(null);
   const [cfPaying, setCfPaying] = useState(false);
@@ -186,7 +188,6 @@ export const OrderTrackingCard: React.FC<{
 
   const stage = order.tracking_stage || "order_placed";
   const isCancelled = order.status === "cancelled" || stage === "cancelled";
-  const activeIdx = stageIndex(stage);
   const timeline: TrackingStageEntry[] = order.status_timeline || [];
   const isDemoMode =
     paymentMode === "demo" || timeline.some((ev) => ev.actor === "demo_gateway");
@@ -194,8 +195,11 @@ export const OrderTrackingCard: React.FC<{
   const isOnlinePaid =
     !isCancelled &&
     !isCashOnPickup &&
-    (["paid", "ready_for_pickup", "out_for_delivery", "delivered", "completed"].includes(order.status) ||
+    (["paid", "ready_for_pickup", "out_for_delivery", "shipped", "delivered", "completed"].includes(order.status) ||
+      order.payment_status === "paid" ||
+      order.payment_status === "partial_paid" ||
       (order.status === "partial_paid" && Number(order.paid_amount || 0) > 0));
+  const activeIdx = stageIndex(stage, isOnlinePaid || isCashOnPickup);
   const awaitingOnlinePayment =
     !isCancelled &&
     !isCashOnPickup &&
@@ -207,7 +211,7 @@ export const OrderTrackingCard: React.FC<{
   const canDemoPay = isDemoMode && Boolean(onPayDemo) && awaitingOnlinePayment;
   const canCashfreePay = !isDemoMode && awaitingOnlinePayment;
 
-  const paymentStatusLabel: "SUCCESS" | "FAILED" | "PENDING" | "CASH ON PICKUP" | "CANCELLED" = isCancelled
+  const paymentStatusLabel: "SUCCESS" | "FAILED" | "CANCELLED" | "PENDING" | "CASH ON PICKUP" = isCancelled
     ? "CANCELLED"
     : isCashOnPickup
       ? Number(order.paid_amount || 0) > 0 || order.status === "paid" || order.status === "completed" || order.status === "delivered"
@@ -215,9 +219,11 @@ export const OrderTrackingCard: React.FC<{
         : "CASH ON PICKUP"
       : isOnlinePaid
         ? "SUCCESS"
-        : cfFeedback?.status === "FAILED"
+        : cfFeedback?.status === "FAILED" || order.payment_status === "failed"
           ? "FAILED"
-          : "PENDING";
+          : order.payment_status === "cancelled"
+            ? "CANCELLED"
+            : "PENDING";
 
   const paymentBadgeClass =
     paymentStatusLabel === "SUCCESS"
@@ -229,14 +235,19 @@ export const OrderTrackingCard: React.FC<{
           : "border-amber-200 bg-amber-50 text-amber-800";
 
   const verifyCashfreeWithBackend = async (sdkNotice?: string | null) => {
+    const useCheckoutBatch = Boolean(order.checkout_id && !order.id.startsWith("chk_"));
+    const verifyEndpoint = useCheckoutBatch
+      ? `/api/v1/checkout/${encodeURIComponent(order.checkout_id!)}/cashfree/verify-status`
+      : `/api/v1/orders/${order.id}/cashfree/verify-status`;
     const verifyRes = await apiFetch<{
       status: string;
       cf_order_status?: string;
+      payment_attempt_status?: string;
       order_status?: string;
       paid_amount?: number;
       balance_due?: number;
       idempotent_replay?: boolean;
-    }>(`/api/v1/orders/${order.id}/cashfree/verify-status`, { method: "POST" });
+    }>(verifyEndpoint, { method: "POST" });
 
     const tr = await apiFetch<{ order?: OrderRecord }>(`/api/v1/orders/${order.id}/tracking`).catch(() => null);
     if (tr?.order) {
@@ -244,7 +255,7 @@ export const OrderTrackingCard: React.FC<{
     }
 
     if (verifyRes.status === "ok") {
-      const paidAmt = verifyRes.paid_amount ?? tr?.order?.paid_amount ?? order.total_amount;
+      const paidAmt = tr?.order?.paid_amount ?? verifyRes.paid_amount ?? order.total_amount;
       setCfFeedback({
         status: "SUCCESS",
         message: `Payment verified by Cashfree (${verifyRes.cf_order_status || "PAID"}). Paid ₹${Number(paidAmt).toLocaleString()}.`,
@@ -252,7 +263,7 @@ export const OrderTrackingCard: React.FC<{
     } else if (verifyRes.status === "failed") {
       setCfFeedback({
         status: "FAILED",
-        message: `Payment did not complete (${verifyRes.cf_order_status || "FAILED"}). Please retry Pay Now.`,
+        message: `Payment did not complete (${verifyRes.payment_attempt_status || verifyRes.cf_order_status || "FAILED"}). Please retry Pay Now.`,
       });
     } else {
       setCfFeedback({
@@ -271,9 +282,15 @@ export const OrderTrackingCard: React.FC<{
     setCfFeedback(null);
     try {
       const phone = (customerPhone || "9000011111").replace(/\D/g, "").slice(-10) || "9000011111";
+      const useCheckoutBatch = Boolean(order.checkout_id && !order.id.startsWith("chk_"));
+      const sessionEndpoint = useCheckoutBatch
+        ? `/api/v1/checkout/${encodeURIComponent(order.checkout_id!)}/cashfree/session`
+        : `/api/v1/orders/${order.id}/cashfree/session`;
       const returnUrl =
         typeof window !== "undefined" && window.location.origin.startsWith("http")
-          ? `${window.location.origin}/?order_id=${encodeURIComponent(order.id)}`
+          ? useCheckoutBatch
+            ? `${window.location.origin}/?checkout_id=${encodeURIComponent(order.checkout_id!)}`
+            : `${window.location.origin}/?order_id=${encodeURIComponent(order.id)}`
           : undefined;
       const cfSess = await apiFetch<{
         cf_order_id?: string;
@@ -281,7 +298,7 @@ export const OrderTrackingCard: React.FC<{
         payment_session_id: string;
         order_amount?: number;
         sandbox?: boolean;
-      }>(`/api/v1/orders/${order.id}/cashfree/session`, {
+      }>(sessionEndpoint, {
         method: "POST",
         body: JSON.stringify({
           customer_phone: phone,
@@ -436,10 +453,30 @@ export const OrderTrackingCard: React.FC<{
             {shopAddress ? ` · ${shopAddress}` : ""}
             {order.fulfilment_type === "pickup" && order.pickup_window ? ` · Pickup Window: ${order.pickup_window}` : ""}
             {order.fulfilment_type !== "pickup" && order.delivery_address ? ` · Deliver to: ${order.delivery_address}` : ""}
+            {order.created_at ? ` · Ordered ${new Date(order.created_at).toLocaleString()}` : ""}
           </p>
+          {order.items && order.items.length > 1 && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {order.items.map((it, idx) => (
+                <span key={idx} className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700">
+                  {it.quantity}x {it.part_name} (₹{Number(it.line_total).toLocaleString()})
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-3">
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+              title="Refresh tracking status"
+            >
+              <RefreshCw className="h-3 w-3" /> Refresh
+            </button>
+          )}
           {order.pickup_code && (
             <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
               <PickupQrCode value={qrPayload} size={74} />
@@ -457,17 +494,19 @@ export const OrderTrackingCard: React.FC<{
         </div>
       </div>
 
-      {/* 5-Stage Progress Bar */}
+      {/* 6-Stage Progress Bar */}
       {!isCancelled && (
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
           {CANONICAL_STAGES.map((st, idx) => {
             const done = idx <= activeIdx;
             const dynamicLabel =
-              st.key === "fulfillment"
-                ? order.fulfilment_type === "pickup"
-                  ? "Ready for Pickup"
-                  : "Out for Delivery"
-                : st.label;
+              st.key === "payment_confirmed" && isCashOnPickup && paymentStatusLabel !== "SUCCESS"
+                ? "Cash on Pickup"
+                : st.key === "fulfillment"
+                  ? order.fulfilment_type === "pickup"
+                    ? "Ready for Pickup"
+                    : "Shipped"
+                  : st.label;
             return (
               <div key={st.key} className="space-y-1.5">
                 <div className={`h-1.5 rounded-full transition-colors ${done ? "bg-emerald-600" : "bg-slate-200"}`} />

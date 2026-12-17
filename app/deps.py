@@ -5,6 +5,7 @@ from functools import lru_cache
 from app.core.config import Settings, get_settings
 from app.core.db import InMemoryRepo, Repo, SqliteRepo, SupabaseRepo
 from app.services.agent import PartsFinderAgent
+from app.services.cart import CartService
 from app.services.communication import CommunicationService
 from app.services.comparison import ComparisonService
 from app.services.discovery.google import GooglePlacesClient, GoogleRoutesClient
@@ -33,6 +34,11 @@ class Services:
     orders: OrderService
     media: MediaStore
     messaging: MessagingService
+    cart: CartService = None  # initialized in build_services
+
+    def __post_init__(self):
+        if self.cart is None:
+            self.cart = CartService(self.repo)
 
 
 def _build_repo(settings: Settings) -> Repo:
@@ -58,7 +64,7 @@ def build_services(settings: Settings, repo: Repo | None = None, llm=None, place
     return Services(settings, repo, sessions, llm, discovery,
                     PartsFinderAgent(repo, sessions, llm, discovery, settings), quotes, comm,
                     ComparisonService(repo, sessions, settings.max_radius_km), OrderService(repo, sessions, comm, messaging=messaging),
-                    MediaStore(settings), messaging)
+                    MediaStore(settings), messaging, CartService(repo))
 
 
 @lru_cache

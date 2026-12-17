@@ -12,6 +12,7 @@ from app.core.geo import norm_model, norm_phone
 from app.core.security import User, get_current_user, require_roles
 from app.deps import Services, get_services
 from app.services import inventory as inv
+from app.services.orders import compute_payment_status
 
 router = APIRouter(prefix="/api/v1/dealer", tags=["dealer"])
 Svc = Depends(get_services)
@@ -133,6 +134,8 @@ class InventoryItemIn(BaseModel):
     quantity: int | None = Field(None, ge=0)
     unit_price: float | None = Field(None, ge=0)
     condition: str = Field("new", pattern="^(new|used|surplus|refurbished)$")
+    description: str | None = Field(None, max_length=1000)
+    image_url: str | None = Field(None, max_length=500)
 
 
 @router.post("/suppliers/{supplier_id}/inventory", status_code=201)
@@ -149,6 +152,8 @@ async def dealer_add_inventory(supplier_id: str, b: InventoryItemIn, svc: Servic
         "quantity": b.quantity,
         "unit_price": b.unit_price,
         "condition": b.condition,
+        "description": b.description,
+        "image_url": b.image_url,
         "source": "manual",
         "last_confirmed_at": now_iso(),
     })
@@ -163,6 +168,8 @@ class InventoryPatchIn(BaseModel):
     quantity: int | None = Field(None, ge=0)
     unit_price: float | None = Field(None, ge=0)
     condition: str | None = Field(None, pattern="^(new|used|surplus|refurbished)$")
+    description: str | None = Field(None, max_length=1000)
+    image_url: str | None = Field(None, max_length=500)
 
 
 @router.patch("/inventory/{item_id}")
@@ -276,17 +283,34 @@ async def dealer_list_connectors(supplier_id: str, svc: Services = Svc, user: Us
 
 
 # -------------------------------------------- Buyer Alerts & Responses ----
+async def _enrich_alerts(svc: Services, alerts: list[dict]) -> list[dict]:
+    out = []
+    user_cache: dict[str, dict | None] = {}
+    for a in alerts:
+        item = dict(a)
+        uid = item.get("buyer_user_id")
+        if uid and uid not in user_cache:
+            user_cache[uid] = await svc.repo.get("users", uid)
+        u = user_cache.get(uid) or {}
+        if not item.get("contact_phone") and u.get("phone"):
+            item["contact_phone"] = u["phone"]
+        if not item.get("company_name") and u.get("full_name"):
+            item["company_name"] = u["full_name"]
+        out.append(item)
+    return out
+
+
 @router.get("/alerts")
 async def dealer_alerts(supplier_id: str | None = None, svc: Services = Svc, user: User = Me,
                         x_admin_key: str | None = Header(None)):
     if supplier_id:
         await _owned_supplier(svc, supplier_id, user, x_admin_key)
         alerts = await svc.repo.select("dealer_alerts", {"supplier_id": supplier_id}, order="created_at", desc=True)
-        return {"status": "ok", "alerts": alerts}
+        return {"status": "ok", "alerts": await _enrich_alerts(svc, alerts)}
     owned = await svc.repo.select("suppliers", {"owner_user_id": user.id})
     owned_ids = {s["id"] for s in owned}
     all_alerts = await svc.repo.select("dealer_alerts", order="created_at", desc=True)
-    return {"status": "ok", "alerts": [a for a in all_alerts if a["supplier_id"] in owned_ids]}
+    return {"status": "ok", "alerts": await _enrich_alerts(svc, [a for a in all_alerts if a["supplier_id"] in owned_ids])}
 
 
 class AlertRespondIn(BaseModel):
@@ -298,7 +322,7 @@ class AlertRespondIn(BaseModel):
     delivery_text: str | None = Field(None, max_length=120)
     pickup_window: str | None = Field(None, max_length=120)
     condition: str = Field("new", pattern="^(new|used|surplus|refurbished)$")
-    ttl_hours: int = Field(24, ge=24, le=48)
+    ttl_hours: int = Field(24, ge=1, le=72)
     brand: str | None = None
     warranty_months: float | None = Field(None, ge=0)
     notes: str | None = Field(None, max_length=500)
@@ -311,9 +335,32 @@ async def dealer_respond_alert(alert_id: str, b: AlertRespondIn, svc: Services =
     alert = await svc.repo.get("dealer_alerts", alert_id)
     if not alert:
         raise AppError("alert_not_found", "Alert not found.", 404)
-    await _owned_supplier(svc, alert["supplier_id"], user, x_admin_key)
-    updated_alert = await svc.repo.update("dealer_alerts", alert_id, {"status": b.status})
+    sup = await _owned_supplier(svc, alert["supplier_id"], user, x_admin_key)
+    quote_record = {
+        "availability": b.availability,
+        "stock_quantity": b.stock_quantity,
+        "unit_price": b.unit_price,
+        "shipping_cost": b.shipping_cost,
+        "delivery_days": b.delivery_days,
+        "delivery_text": b.delivery_text,
+        "pickup_window": b.pickup_window,
+        "condition": b.condition,
+        "ttl_hours": b.ttl_hours,
+        "brand": b.brand,
+        "warranty_months": b.warranty_months,
+        "notes": b.notes,
+        "quoted_at": now_iso(),
+        "supplier_name": sup.get("name"),
+        "supplier_phone": sup.get("phone"),
+    }
+    patch: dict = {"status": b.status}
+    if b.status == "quoted":
+        patch["quote"] = quote_record
+        patch["quoted_at"] = quote_record["quoted_at"]
+    updated_alert = await svc.repo.update("dealer_alerts", alert_id, patch)
+
     quotation = None
+    notified_buyer = False
     if alert.get("session_id") and alert.get("selected_supplier_id") and b.status == "quoted":
         session = await svc.repo.get("search_sessions", alert["session_id"])
         if session:
@@ -337,8 +384,23 @@ async def dealer_respond_alert(alert_id: str, b: AlertRespondIn, svc: Services =
                                                 fields={k: v for k, v in fields.items() if v is not None},
                                                 source="manual")
             await svc.comm._notify_buyer_quote(session, alert["selected_supplier_id"], quotation)
+            notified_buyer = True
             if b.notes:
                 await svc.comm.send_chat_message(session, alert["supplier_id"], b.notes, sender_role="dealer")
+
+    if b.status == "quoted" and not notified_buyer and alert.get("buyer_user_id") and svc.messaging:
+        price_str = f"INR {b.unit_price:,.2f}/unit" if b.unit_price is not None else b.availability.replace("_", " ")
+        await svc.messaging.notify(
+            user_id=alert["buyer_user_id"],
+            title=f"Quote from {sup['name']}: {alert['part_name']}",
+            body=f"{sup['name']} responded for {alert['part_name']}: {price_str} ({b.condition}). {b.notes or ''}".strip(),
+            kind="quote_received",
+            ref_id=alert_id,
+            link_tab="orders",
+            phone=alert.get("contact_phone"),
+            send_whatsapp=True,
+        )
+
     return {"status": "ok", "alert": updated_alert, "quotation": quotation}
 
 
@@ -347,12 +409,41 @@ async def dealer_respond_alert(alert_id: str, b: AlertRespondIn, svc: Services =
 async def dealer_list_orders(supplier_id: str, svc: Services = Svc, user: User = DealerUser,
                              x_admin_key: str | None = Header(None)):
     await _owned_supplier(svc, supplier_id, user, x_admin_key)
-    orders = await svc.repo.select("orders", {"supplier_id": supplier_id}, order="created_at", desc=True)
-    return {"status": "ok", "orders": orders}
+    raw_orders = await svc.repo.select("orders", {"supplier_id": supplier_id}, order="created_at", desc=True)
+    user_cache: dict[str, dict | None] = {}
+    comp_cache: dict[str, dict | None] = {}
+    sess_cache: dict[str, dict | None] = {}
+    out = []
+    for o in raw_orders:
+        uid = o.get("buyer_user_id")
+        if not uid and o.get("session_id"):
+            sid = o["session_id"]
+            if sid not in sess_cache:
+                sess_cache[sid] = await svc.repo.get("search_sessions", sid)
+            uid = (sess_cache.get(sid) or {}).get("user_id")
+        if uid and uid not in user_cache:
+            user_cache[uid] = await svc.repo.get("users", uid)
+        u = user_cache.get(uid) or {}
+        cid = u.get("company_id")
+        if cid and cid not in comp_cache:
+            comp_cache[cid] = await svc.repo.get("companies", cid)
+        comp = comp_cache.get(cid) or {}
+
+        enriched = svc.orders.enrich_order(o)
+        if not enriched.get("buyer_name"):
+            enriched["buyer_name"] = u.get("full_name") or comp.get("name") or u.get("email") or "Customer"
+        if not enriched.get("buyer_phone"):
+            enriched["buyer_phone"] = u.get("phone")
+        if not enriched.get("buyer_email"):
+            enriched["buyer_email"] = u.get("email")
+        if comp.get("name") and not enriched.get("buyer_company"):
+            enriched["buyer_company"] = comp["name"]
+        out.append(enriched)
+    return {"status": "ok", "orders": out}
 
 
 class DealerOrderStageIn(BaseModel):
-    stage: str = Field(pattern="^(ready_for_pickup|out_for_delivery|completed)$")
+    stage: str = Field(pattern="^(accepted|processing|ready_for_pickup|out_for_delivery|completed)$")
     note: str | None = Field(None, max_length=300)
     carrier: str | None = Field(None, max_length=100)
     tracking_number: str | None = Field(None, max_length=100)
@@ -590,9 +681,17 @@ async def dealer_sales_analytics(supplier_id: str, svc: Services = Svc, user: Us
     inventory = await svc.repo.select("supplier_inventory", {"supplier_id": supplier_id})
     reviews = await svc.repo.select("supplier_reviews", {"supplier_id": supplier_id})
 
-    paid_statuses = {"paid", "shipped", "delivered"}
-    total_revenue = round(sum(float(o.get("total_amount") or 0) for o in orders if o["status"] in paid_statuses), 2)
-    pending_revenue = round(sum(float(o.get("total_amount") or 0) for o in orders if o["status"] not in paid_statuses and o["status"] != "cancelled"), 2)
+    paid_statuses = {"paid", "partial_paid", "ready_for_pickup", "shipped", "delivered", "completed"}
+    total_revenue = round(sum(
+        float(o.get("paid_amount") or 0) if float(o.get("paid_amount") or 0) > 0
+        else (float(o.get("total_amount") or 0) if o["status"] in {"paid", "shipped", "delivered", "completed"} else 0.0)
+        for o in orders if o["status"] != "cancelled"
+    ), 2)
+    pending_revenue = round(sum(
+        float(o.get("balance_due") if o.get("balance_due") is not None else o.get("total_amount") or 0)
+        for o in orders if o["status"] != "cancelled"
+    ), 2)
+    paid_orders_count = sum(1 for o in orders if compute_payment_status(o) in ("paid", "partial_paid"))
     low_stock = [i for i in inventory if i.get("quantity") is not None and i["quantity"] <= 5]
     avg_rating = round(sum(r["rating"] for r in reviews) / len(reviews), 2) if reviews else None
 
@@ -601,7 +700,7 @@ async def dealer_sales_analytics(supplier_id: str, svc: Services = Svc, user: Us
         "supplier": {"id": sup["id"], "name": sup["name"], "verified": sup.get("verified", False)},
         "metrics": {
             "total_orders": len(orders),
-            "paid_orders": sum(1 for o in orders if o["status"] in paid_statuses),
+            "paid_orders": paid_orders_count,
             "total_revenue": total_revenue,
             "pending_revenue": pending_revenue,
             "total_alerts": len(alerts),

@@ -3,9 +3,10 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from app.core.errors import AppError
-from app.core.geo import haversine_m, norm_model
+from app.core.geo import haversine_m, norm_model, norm_phone
 from app.core.security import User, get_current_user
 from app.deps import Services, get_services
+from app.services import whatsapp as wa
 
 router = APIRouter(prefix="/api/v1/selling", tags=["company_selling"])
 Svc = Depends(get_services)
@@ -44,6 +45,9 @@ def _public_listing_view(row: dict, distance_band: str | None = None) -> dict:
     """Return a privacy-masked listing view for non-owners (omits phone, address, coordinates, IDs)."""
     item = {k: row.get(k) for k in _PUBLIC_LISTING_FIELDS if k in row}
     item["visibility"] = row.get("visibility") or "public"
+    item["contact_available"] = bool(
+        row.get("allow_direct_contact", True) and (row.get("contact_phone") or row.get("contact_email"))
+    )
     if distance_band is not None:
         item["distance_band"] = distance_band
     return item
@@ -52,12 +56,15 @@ def _public_listing_view(row: dict, distance_band: str | None = None) -> dict:
 class ListingIn(BaseModel):
     company_name: str = Field(min_length=2, max_length=160)
     contact_phone: str | None = Field(None, max_length=30)
+    contact_email: str | None = Field(None, max_length=200)
+    allow_direct_contact: bool = True
+    show_address_publicly: bool = False
     supplier_id: str | None = None
     part_name: str = Field(min_length=2, max_length=200)
     model_number: str | None = Field(None, max_length=120)
     manufacturer: str | None = Field(None, max_length=120)
     category: str | None = Field(None, max_length=120)
-    condition: str = Field("used", pattern="^(new|used|refurbished)$")
+    condition: str = Field("used", pattern="^(new|used|surplus|refurbished)$")
     quantity: int = Field(ge=1)
     unit_price: float = Field(ge=0)
     description: str | None = Field(None, max_length=1000)
@@ -132,6 +139,8 @@ class ListingPatchIn(BaseModel):
     unit_price: float | None = Field(None, ge=0)
     status: str | None = Field(None, pattern="^(active|sold|paused)$")
     visibility: str | None = Field(None, pattern="^(public|private)$")
+    allow_direct_contact: bool | None = None
+    show_address_publicly: bool | None = None
     description: str | None = None
 
 
@@ -155,6 +164,46 @@ class ListingInquiryIn(BaseModel):
     message: str | None = Field(None, max_length=500)
 
 
+@router.get("/listings/{listing_id}/contact")
+async def get_listing_seller_contact(listing_id: str, svc: Services = Svc, user: User = Me):
+    """Authorized business contact details for negotiating a surplus product (never creates an inquiry)."""
+    row = await svc.repo.get("company_listings", listing_id)
+    if not row or (row.get("status") != "active" and row.get("seller_user_id") != user.id):
+        raise AppError("listing_not_found", "Listing not found or unavailable.", 404)
+    if (row.get("visibility") or "public") != "public" and row.get("seller_user_id") != user.id:
+        raise AppError("listing_not_found", "Listing not found or unavailable.", 404)
+
+    if not row.get("allow_direct_contact", True) and row.get("seller_user_id") != user.id:
+        return {
+            "status": "ok",
+            "listing_id": listing_id,
+            "authorized": False,
+            "company_name": row.get("company_name"),
+            "part_name": row.get("part_name"),
+            "message": "Seller has chosen not to display direct contact info publicly. Please submit a Request to Buy.",
+        }
+
+    phone = row.get("contact_phone")
+    digits = norm_phone(phone, svc.settings.default_country_code) if phone else None
+    neg_msg = (
+        f"Hello {row.get('company_name', '')}, I saw your PartsFinder surplus listing for "
+        f"{row.get('part_name')} ({row.get('condition', 'surplus')}, ₹{row.get('unit_price')}/unit, "
+        f"{row.get('quantity')} available). I would like to discuss price, quantity, and product condition."
+    ).strip()
+    return {
+        "status": "ok",
+        "listing_id": listing_id,
+        "authorized": True,
+        "company_name": row.get("company_name"),
+        "part_name": row.get("part_name"),
+        "phone": phone,
+        "contact_email": row.get("contact_email"),
+        "business_location": row.get("address") if row.get("show_address_publicly") else None,
+        "tel_url": f"tel:+{digits}" if digits else None,
+        "whatsapp_link": wa.click_to_chat_link(digits, neg_msg) if digits else None,
+    }
+
+
 @router.post("/listings/{listing_id}/inquire", status_code=201)
 async def inquire_listing(listing_id: str, b: ListingInquiryIn, svc: Services = Svc, user: User = Me):
     row = await svc.repo.get("company_listings", listing_id)
@@ -169,9 +218,21 @@ async def inquire_listing(listing_id: str, b: ListingInquiryIn, svc: Services = 
     inq = await svc.repo.insert("listing_inquiries", {
         "listing_id": listing_id,
         "buyer_user_id": user.id,
+        "seller_user_id": row.get("seller_user_id"),
         **b.model_dump(),
         "status": "pending",
     })
+    if row.get("seller_user_id") and svc.messaging:
+        await svc.messaging.notify(
+            user_id=row["seller_user_id"],
+            title=f"New Surplus Request: {row['part_name']}",
+            body=f"{b.buyer_company} sent a Request to Buy {b.quantity}x {row['part_name']}.",
+            kind="surplus_inquiry",
+            ref_id=inq["id"],
+            link_tab="sell",
+            phone=row.get("contact_phone"),
+            send_whatsapp=False,
+        )
     return {"status": "ok", "inquiry": inq}
 
 
@@ -213,7 +274,7 @@ async def get_inquiry_seller_contact(inquiry_id: str, svc: Services = Svc, user:
 
 
 class InquiryStatusIn(BaseModel):
-    status: str = Field(pattern="^(accepted|rejected|completed)$")
+    status: str = Field(pattern="^(accepted|rejected|declined|completed)$")
 
 
 @router.post("/inquiries/{inquiry_id}/status")
@@ -224,11 +285,25 @@ async def update_inquiry_status(inquiry_id: str, b: InquiryStatusIn, svc: Servic
     listing = await svc.repo.get("company_listings", inq["listing_id"])
     if not listing or listing["seller_user_id"] != user.id:
         raise AppError("forbidden", "Only the listing seller can update inquiry status.", 403)
-    updated = await svc.repo.update("listing_inquiries", inquiry_id, {"status": b.status})
-    if b.status == "completed":
+    patch: dict = {"status": b.status}
+    if b.status == "completed" and not inq.get("stock_deducted"):
         rem = max(0, listing["quantity"] - inq["quantity"])
         await svc.repo.update("company_listings", listing["id"], {
             "quantity": rem,
             "status": "sold" if rem == 0 else listing["status"],
         })
+        patch["stock_deducted"] = True
+    updated = await svc.repo.update("listing_inquiries", inquiry_id, patch)
+    if inq.get("buyer_user_id") and svc.messaging:
+        lbl = "Declined" if b.status in ("rejected", "declined") else b.status.capitalize()
+        await svc.messaging.notify(
+            user_id=inq["buyer_user_id"],
+            title=f"Surplus Request {lbl}: {listing['part_name']}",
+            body=f"{listing['company_name']} marked your request for {inq['quantity']}x {listing['part_name']} as {lbl}.",
+            kind="surplus_status",
+            ref_id=inquiry_id,
+            link_tab="sell",
+            phone=inq.get("buyer_phone"),
+            send_whatsapp=False,
+        )
     return {"status": "ok", "inquiry": updated}

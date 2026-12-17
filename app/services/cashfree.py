@@ -66,26 +66,32 @@ class CashfreeClient:
             async with httpx.AsyncClient(timeout=15) as c:
                 r = await c.post(f"{self.base_url}/orders", headers=headers, json=payload)
             if r.status_code == 409:
-                existing = await self.get_order(order["id"])
+                existing = await self.get_order(str(payload["order_id"]))
                 if existing.get("order_status") == "PAID":
                     raise AppError("already_paid", "Order is already paid.", 409)
                 if existing.get("payment_session_id") and existing.get("order_status") == "ACTIVE":
                     return {
                         "cf_order_id": existing.get("cf_order_id"),
-                        "order_id": existing.get("order_id", order["id"]),
+                        "order_id": existing.get("order_id", payload["order_id"]),
                         "payment_session_id": existing.get("payment_session_id"),
                         "order_status": existing.get("order_status"),
                         "order_amount": round(float(existing.get("order_amount") or pay_amount), 2),
                         "cashfree_env": self.s.cashfree_env,
                         "sandbox": self.s.cashfree_env != "production",
                     }
+                if existing.get("order_status") in ("EXPIRED", "TERMINATED", "TERMINATION_REQUESTED") and not str(payload["order_id"]).endswith("-r"):
+                    import secrets
+                    retry_id = f"{str(payload['order_id'])[:32]}-{secrets.token_hex(3)}"
+                    payload["order_id"] = retry_id
+                    async with httpx.AsyncClient(timeout=15) as c:
+                        r = await c.post(f"{self.base_url}/orders", headers=headers, json=payload)
             if r.status_code >= 400:
                 msg = r.json().get("message") if "application/json" in r.headers.get("content-type", "") else r.text[:200]
                 raise AppError("cashfree_error", f"Cashfree rejected order ({r.status_code}): {msg}", 502)
             j = r.json()
             return {
                 "cf_order_id": j.get("cf_order_id"),
-                "order_id": j.get("order_id", order["id"]),
+                "order_id": j.get("order_id", payload["order_id"]),
                 "payment_session_id": j.get("payment_session_id"),
                 "order_status": j.get("order_status"),
                 "order_amount": round(pay_amount, 2),
@@ -111,6 +117,25 @@ class CashfreeClient:
             return r.json()
         except httpx.TransportError as exc:
             raise AppError("cashfree_unreachable", "Cashfree API unreachable.", 502) from exc
+
+    async def get_order_payments(self, order_id: str) -> list[dict]:
+        """Fetch individual payment attempts for a Cashfree order (to distinguish FAILED/CANCELLED vs PENDING)."""
+        if not self.configured:
+            return []
+        headers = {
+            "x-client-id": self.s.cashfree_client_id,
+            "x-client-secret": self.s.cashfree_client_secret,
+            "x-api-version": self.s.cashfree_api_version,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=15) as c:
+                r = await c.get(f"{self.base_url}/orders/{order_id}/payments", headers=headers)
+            if r.status_code >= 400:
+                return []
+            data = r.json()
+            return data if isinstance(data, list) else []
+        except Exception:  # noqa: BLE001
+            return []
 
     async def create_refund(self, order_id: str, refund_amount: float, refund_id: str, note: str = "Order cancelled") -> dict:
         if not self.configured:

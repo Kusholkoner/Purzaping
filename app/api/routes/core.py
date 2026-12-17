@@ -3,6 +3,8 @@ import hmac
 import hashlib
 import json
 
+from typing import Literal
+
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, Query, Request, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
@@ -34,7 +36,11 @@ def _l(loc: Location | None):
 async def ensure_user_row(svc: Services, user: User) -> None:
     """Supabase: suppliers.owner_user_id references users(id), so the row must exist first."""
     if not await svc.repo.get("users", user.id):
-        await svc.repo.insert("users", {"id": user.id, "role": "buyer"})
+        await svc.repo.insert("users", {
+            "id": user.id,
+            "role": user.role or "buyer",
+            **({"email": user.email} if user.email else {}),
+        })
 
 # ---------------------------------------------------------------- input ----
 class TextIn(BaseModel):
@@ -139,15 +145,38 @@ async def suppliers_nearby(lat: float = Query(ge=-90, le=90), lng: float = Query
                            radius_km: float = Query(5.0, gt=0, le=10), svc: Services = Svc, user: User = Me):
     cap = min(radius_km, svc.settings.max_radius_km or 10.0)
     rows = await svc.repo.nearby_suppliers(lat, lng, cap * 1000, 100)
+    reg_ids = {r.get("id") for r in rows if r.get("source") != "google_maps"}
+    inv_by_sup: dict[str, list[dict]] = {}
+    if reg_ids:
+        all_inv = await svc.repo.select("supplier_inventory", order="created_at", desc=True)
+        for item in all_inv:
+            sid = item.get("supplier_id")
+            if sid in reg_ids and (item.get("quantity") is None or int(item["quantity"]) > 0):
+                inv_by_sup.setdefault(sid, []).append({
+                    "id": item["id"],
+                    "inventory_id": item["id"],
+                    "supplier_id": sid,
+                    "part_name": item.get("part_name"),
+                    "model_number": item.get("model_number"),
+                    "manufacturer": item.get("manufacturer"),
+                    "category": item.get("category"),
+                    "quantity": item.get("quantity"),
+                    "unit_price": item.get("unit_price"),
+                    "condition": item.get("condition") or "new",
+                    "description": item.get("description"),
+                    "image_url": item.get("image_url"),
+                })
     out = []
     for r in rows:
         if r.get("source") == "google_maps" and r.get("name") == "Google Maps Listing":
             continue
         verified = bool(r.get("verified") or r.get("kyc_status") == "verified")
         badge = r.get("verification_badge") or ("Verified Shop" if verified else None)
+        sid = r.get("id")
+        sup_items = inv_by_sup.get(sid, [])
         out.append({
-            "id": r.get("id"),
-            "supplier_id": r.get("id"),
+            "id": sid,
+            "supplier_id": sid,
             "name": r.get("name"),
             "supplier_type": r.get("supplier_type"),
             "phone": r.get("phone"),
@@ -165,6 +194,10 @@ async def suppliers_nearby(lat: float = Query(ge=-90, le=90), lng: float = Query
             "gstin": r.get("gstin"),
             "source": r.get("source"),
             "distance_m": round(float(r.get("distance_m") or 0)),
+            "inventory_status": "verified_stock_listing" if sup_items else "unconfirmed",
+            "stock_status": "registry_listed" if sup_items else "unconfirmed",
+            "inventory": sup_items[:12],
+            "total_products_count": len(sup_items),
             "offers_delivery": bool(r.get("offers_delivery", True)),
             "default_delivery_fee": r.get("default_delivery_fee"),
             "pickup_window_text": r.get("pickup_window_text") or "Mon–Sat, 9:30 AM – 7:00 PM",
@@ -173,6 +206,106 @@ async def suppliers_nearby(lat: float = Query(ge=-90, le=90), lng: float = Query
             "cancellation_policy": r.get("cancellation_policy") or "free_before_dispatch",
         })
     return {"status": "ok", "radius_km": cap, "max_radius_km": svc.settings.max_radius_km, "suppliers": out}
+
+
+@router.get("/suppliers/{supplier_id}/products", tags=["suppliers"])
+async def supplier_products(supplier_id: str, q: str | None = Query(None), svc: Services = Svc, user: User = Me):
+    sup = await svc.repo.get("suppliers", supplier_id)
+    if not sup or not sup.get("active", True):
+        raise AppError("supplier_not_found", "Supplier not found.", 404)
+    items = await svc.repo.select("supplier_inventory", {"supplier_id": supplier_id}, order="created_at", desc=True)
+    qn = (q or "").strip().lower()
+    out = []
+    for it in items:
+        if qn:
+            hay = f"{it.get('part_name','')} {it.get('model_number','')} {it.get('manufacturer','')} {it.get('category','')} {it.get('description','')}".lower()
+            if qn not in hay:
+                continue
+        out.append({
+            "id": it["id"],
+            "inventory_id": it["id"],
+            "supplier_id": supplier_id,
+            "part_name": it.get("part_name"),
+            "model_number": it.get("model_number"),
+            "manufacturer": it.get("manufacturer"),
+            "category": it.get("category"),
+            "quantity": it.get("quantity"),
+            "unit_price": it.get("unit_price"),
+            "condition": it.get("condition") or "new",
+            "description": it.get("description"),
+            "image_url": it.get("image_url"),
+            "available": it.get("quantity") is None or int(it["quantity"]) > 0,
+        })
+    verified = bool(sup.get("verified") or sup.get("kyc_status") == "verified")
+    return {
+        "status": "ok",
+        "supplier": {
+            "id": sup["id"],
+            "supplier_id": sup["id"],
+            "name": sup["name"],
+            "address": sup.get("address"),
+            "phone": sup.get("phone"),
+            "verified_supplier": verified,
+            "verification_badge": sup.get("verification_badge") or ("Verified Shop" if verified else None),
+            "offers_delivery": bool(sup.get("offers_delivery", True)),
+            "default_delivery_fee": sup.get("default_delivery_fee"),
+            "pickup_window_text": sup.get("pickup_window_text") or "Mon–Sat, 9:30 AM – 7:00 PM",
+            "accepts_cash_on_pickup": bool(sup.get("accepts_cash_on_pickup", True)),
+            "partial_payment_pct": sup.get("partial_payment_pct"),
+            "cancellation_policy": sup.get("cancellation_policy") or "free_before_dispatch",
+        },
+        "products": out,
+    }
+
+
+@router.get("/products/{item_id}", tags=["suppliers"])
+async def product_detail(item_id: str, svc: Services = Svc, user: User = Me):
+    it = await svc.repo.get("supplier_inventory", item_id)
+    if not it:
+        raise AppError("product_not_found", "Product not found.", 404)
+    sup = await svc.repo.get("suppliers", it["supplier_id"])
+    if not sup or not sup.get("active", True):
+        raise AppError("supplier_not_found", "Dealer not found.", 404)
+    verified = bool(sup.get("verified") or sup.get("kyc_status") == "verified")
+    qty = it.get("quantity")
+    return {
+        "status": "ok",
+        "product": {
+            "id": it["id"],
+            "inventory_id": it["id"],
+            "supplier_id": sup["id"],
+            "part_name": it.get("part_name"),
+            "model_number": it.get("model_number"),
+            "manufacturer": it.get("manufacturer"),
+            "category": it.get("category"),
+            "quantity": qty,
+            "available_stock": qty,
+            "unit_price": it.get("unit_price"),
+            "condition": it.get("condition") or "new",
+            "description": it.get("description"),
+            "image_url": it.get("image_url"),
+            "available": qty is None or int(qty) > 0,
+            "last_confirmed_at": it.get("last_confirmed_at"),
+        },
+        "dealer": {
+            "id": sup["id"],
+            "supplier_id": sup["id"],
+            "name": sup["name"],
+            "supplier_type": sup.get("supplier_type"),
+            "address": sup.get("address"),
+            "phone": sup.get("phone"),
+            "rating": sup.get("rating"),
+            "review_count": sup.get("review_count"),
+            "verified_supplier": verified,
+            "verification_badge": sup.get("verification_badge") or ("Verified Shop" if verified else None),
+            "offers_delivery": bool(sup.get("offers_delivery", True)),
+            "default_delivery_fee": sup.get("default_delivery_fee"),
+            "pickup_window_text": sup.get("pickup_window_text") or "Mon–Sat, 9:30 AM – 7:00 PM",
+            "accepts_cash_on_pickup": bool(sup.get("accepts_cash_on_pickup", True)),
+            "partial_payment_pct": sup.get("partial_payment_pct"),
+            "cancellation_policy": sup.get("cancellation_policy") or "free_before_dispatch",
+        },
+    }
 
 
 class SupplierIn(BaseModel):
@@ -293,24 +426,65 @@ async def comm_send(b: SendIn, bg: BackgroundTasks, svc: Services = Svc, user: U
 
 
 class AskShopIn(BaseModel):
-    session_id: str
+    session_id: str | None = None
     supplier_id: str
     mode: str = Field("auto", pattern=_MSG_MODE)
     company_name: str = Field(min_length=2, max_length=120)
     contact_phone: str | None = Field(None, max_length=20)
+    part_name: str | None = Field(None, max_length=200)
+    product_details: str | None = Field(None, max_length=1000)
+    quantity: int | None = Field(None, ge=1)
     ask_courier: bool = True
     note: str | None = Field(None, max_length=500)
 
 
 @router.post("/communication/ask-shop", tags=["communication"])
 async def comm_ask_shop(b: AskShopIn, bg: BackgroundTasks, svc: Services = Svc, user: User = Me):
-    """Click-to-ask a suggested warehouse/map shop: dispatches inquiry + alerts dealer."""
-    s = await svc.sessions.get_owned(b.session_id, user.id)
-    out = await svc.comm.ask_shop(s, b.supplier_id, b.mode, b.company_name, b.contact_phone,
-                                  ask_courier=b.ask_courier, note=b.note)
+    """Store availability inquiry in DB, build prefilled dealer WhatsApp link & alert dealer."""
+    if b.session_id:
+        s = await svc.sessions.get_owned(b.session_id, user.id)
+    else:
+        s = await svc.sessions.create(user.id, "en-IN", None, None, "text")
+        await svc.repo.update("search_sessions", s["id"], {
+            "part_request": {
+                "part_name": (b.part_name or "Spare Part").strip(),
+                "quantity": b.quantity,
+            }
+        })
+        s = await svc.repo.get("search_sessions", s["id"])
+    out = await svc.comm.ask_shop(
+        s, b.supplier_id, b.mode, b.company_name, b.contact_phone,
+        ask_courier=b.ask_courier, note=b.note,
+        part_name=b.part_name, product_details=b.product_details, quantity=b.quantity,
+    )
     for mid in out.pop("_queued"):
         bg.add_task(svc.comm.dispatch, mid)
     return {"status": "ok", **out}
+
+
+@router.get("/inquiries/availability/mine", tags=["communication"])
+async def my_availability_inquiries(svc: Services = Svc, user: User = Me):
+    """Return authenticated customer's saved Ask Availability inquiries and dealer quote responses."""
+    all_alerts = await svc.repo.select("dealer_alerts", {"buyer_user_id": user.id}, order="created_at", desc=True)
+    sups_cache: dict[str, dict | None] = {}
+    out = []
+    for a in all_alerts:
+        sid = a.get("supplier_id")
+        if sid and sid not in sups_cache:
+            sups_cache[sid] = await svc.repo.get("suppliers", sid)
+        sup = sups_cache.get(sid) or {}
+        quot = None
+        if a.get("selected_supplier_id"):
+            qs = await svc.repo.select("supplier_quotations", {"selected_supplier_id": a["selected_supplier_id"]})
+            quot = qs[0] if qs else None
+        out.append({
+            **a,
+            "supplier_name": sup.get("name") or "Shop",
+            "supplier_phone": sup.get("phone"),
+            "supplier_address": sup.get("address"),
+            "quotation": quot,
+        })
+    return {"status": "ok", "inquiries": out}
 
 
 class ChatIn(BaseModel):
@@ -476,7 +650,84 @@ async def comparison_get(session_id: str, svc: Services = Svc, user: User = Me):
     return {"status": "ok", "comparison_id": rows[0]["id"], "weights": rows[0]["weights"], **rows[0]["result"]}
 
 
+# --------------------------------------------------------- shopping cart ----
+class CartItemIn(BaseModel):
+    inventory_id: str
+    quantity: int = Field(1, ge=1)
+
+
+class CartItemPatchIn(BaseModel):
+    quantity: int = Field(ge=0)
+
+
+@router.get("/cart", tags=["cart"])
+async def cart_get(svc: Services = Svc, user: User = Me):
+    return {"status": "ok", **await svc.cart.get_cart(user.id)}
+
+
+@router.post("/cart/items", tags=["cart"], status_code=201)
+async def cart_add(b: CartItemIn, svc: Services = Svc, user: User = Me):
+    return {"status": "ok", **await svc.cart.add_item(user.id, b.inventory_id, b.quantity)}
+
+
+@router.patch("/cart/items/{cart_item_id}", tags=["cart"])
+async def cart_update(cart_item_id: str, b: CartItemPatchIn, svc: Services = Svc, user: User = Me):
+    return {"status": "ok", **await svc.cart.update_item(user.id, cart_item_id, b.quantity)}
+
+
+@router.delete("/cart/items/{cart_item_id}", tags=["cart"])
+async def cart_remove(cart_item_id: str, svc: Services = Svc, user: User = Me):
+    return {"status": "ok", **await svc.cart.remove_item(user.id, cart_item_id)}
+
+
+@router.delete("/cart", tags=["cart"])
+async def cart_clear(svc: Services = Svc, user: User = Me):
+    return {"status": "ok", **await svc.cart.clear(user.id)}
+
+
 # --------------------------------------------------------------- orders ----
+class PurchaseItemIn(BaseModel):
+    inventory_id: str
+    quantity: int = Field(1, ge=1)
+
+
+class DirectPurchaseIn(BaseModel):
+    source: Literal["buy_now", "cart"] = "buy_now"
+    items: list[PurchaseItemIn] = Field(default_factory=list)
+    fulfilment_type: str = Field("pickup", pattern="^(pickup|delivery|courier)$")
+    payment_option: str = Field("full", pattern="^(full|partial|cash_on_pickup)$")
+    pickup_window: str | None = Field(None, max_length=120)
+    delivery_address: str | None = Field(None, max_length=500)
+    customer_name: str | None = Field(None, max_length=120)
+    customer_phone: str | None = Field(None, max_length=25)
+    idempotency_key: str = Field(min_length=8, max_length=120)
+
+
+@router.post("/orders/purchase", tags=["purchase"], status_code=201)
+async def order_direct_purchase(b: DirectPurchaseIn, svc: Services = Svc, user: User = Me):
+    """Create direct product purchase (Buy Now) or shopping cart checkout order(s) with backend pricing & stock checks."""
+    out = await svc.orders.create_direct_purchase(
+        user_id=user.id,
+        source=b.source,
+        requested_items=[it.model_dump() for it in b.items],
+        fulfilment_type=b.fulfilment_type,
+        payment_option=b.payment_option,
+        idempotency_key=b.idempotency_key,
+        pickup_window=b.pickup_window,
+        delivery_address=b.delivery_address,
+        customer_name=b.customer_name,
+        customer_phone=b.customer_phone,
+        default_partial_pct=svc.settings.default_partial_payment_pct,
+    )
+    return {"status": "ok", **out}
+
+
+@router.get("/orders", tags=["purchase"])
+async def orders_list_mine(svc: Services = Svc, user: User = Me):
+    """Authenticated customer's full persisted order history."""
+    return {"status": "ok", "orders": await svc.orders.list_for_buyer(user.id)}
+
+
 class CollectionIn(BaseModel):
     quotation_id: str
 
@@ -795,9 +1046,9 @@ async def order_cancel(order_id: str, b: CancelOrderIn | None = None, svc: Servi
     o = await svc.repo.get("orders", order_id)
     if not o:
         raise AppError("order_not_found", "Order not found.", 404)
-    sess = await svc.repo.get("search_sessions", o["session_id"])
+    sess = await svc.repo.get("search_sessions", o["session_id"]) if o.get("session_id") else None
     sup = await svc.repo.get("suppliers", o["supplier_id"])
-    is_buyer = bool(sess and sess.get("user_id") == user.id)
+    is_buyer = bool(o.get("buyer_user_id") == user.id or (sess and sess.get("user_id") == user.id))
     is_shop = bool(sup and sup.get("owner_user_id") == user.id)
     is_admin = user.role == "admin"
     if not (is_buyer or is_shop or is_admin):

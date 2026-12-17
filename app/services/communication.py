@@ -94,28 +94,51 @@ class CommunicationService:
         return row
 
     async def _create_dealer_alert(self, session: dict, sel: dict, sup: dict, company: str,
-                                   contact_phone: str | None, body: str, twilio_sid: str | None = None) -> dict | None:
+                                   contact_phone: str | None, body: str, twilio_sid: str | None = None,
+                                   *, part_name: str | None = None, product_details: str | None = None,
+                                   quantity: int | None = None, whatsapp_link: str | None = None,
+                                   allow_new: bool = False) -> dict | None:
         req = PartRequest(**(session.get("part_request") or {}))
-        existing = await self.repo.select("dealer_alerts", {
-            "session_id": session["id"], "supplier_id": sup["id"]
-        })
-        if existing:
-            return existing[0]
-        return await self.repo.insert("dealer_alerts", {
+        resolved_part = (part_name or "").strip() or req.part_name or "Spare Part"
+        resolved_qty = quantity if quantity is not None else req.quantity
+        if not allow_new:
+            existing = await self.repo.select("dealer_alerts", {
+                "session_id": session["id"], "supplier_id": sup["id"]
+            })
+            if existing:
+                return existing[0]
+        alert = await self.repo.insert("dealer_alerts", {
             "supplier_id": sup["id"],
             "session_id": session["id"],
             "selected_supplier_id": sel["id"],
             "buyer_user_id": session.get("user_id"),
             "company_name": company,
             "contact_phone": contact_phone,
-            "part_name": req.part_name or "Spare Part",
+            "part_name": resolved_part,
             "model_number": req.model_number,
-            "quantity": req.quantity,
+            "product_details": product_details,
+            "quantity": resolved_qty,
             "message_body": body,
+            "whatsapp_link": whatsapp_link,
+            "inquiry_type": "availability",
             "fulfilment_preference": session.get("fulfilment") or "undecided",
             "status": "new",
             "twilio_sid": twilio_sid,
         })
+        if sup.get("owner_user_id") and self.messaging:
+            qty_lbl = f"{resolved_qty}x " if resolved_qty else ""
+            await self.messaging.notify(
+                user_id=sup["owner_user_id"],
+                title=f"New Availability Inquiry: {resolved_part}",
+                body=f"{company} asked about {qty_lbl}{resolved_part}.",
+                kind="dealer_alert",
+                ref_id=alert["id"],
+                supplier_id=sup["id"],
+                link_tab="quotes",
+                phone=sup.get("phone"),
+                send_whatsapp=False,
+            )
+        return alert
 
     async def select(self, session: dict, supplier_ids: list[str]) -> dict:
         ids = list(dict.fromkeys(supplier_ids))
@@ -221,8 +244,10 @@ class CommunicationService:
         return {"messages": out, "note": note_msg, "_queued": queued}
 
     async def ask_shop(self, session: dict, supplier_id: str, mode: str, company: str,
-                       contact_phone: str | None, ask_courier: bool = True, note: str | None = None) -> dict:
-        """Click-to-ask a suggested warehouse/map shop: selects if needed, sends quote+courier inquiry & alerts dealer."""
+                       contact_phone: str | None, ask_courier: bool = True, note: str | None = None,
+                       part_name: str | None = None, product_details: str | None = None,
+                       quantity: int | None = None) -> dict:
+        """Click-to-ask a shop about availability: stores inquiry in DB, builds WhatsApp link, alerts dealer."""
         existing = await self.repo.select("selected_suppliers", {
             "session_id": session["id"], "supplier_id": supplier_id
         })
@@ -245,12 +270,47 @@ class CommunicationService:
         elif mode == "cloud_api" and not self.cloud.configured:
             mode = "click_to_chat"
 
-        req = PartRequest(**session["part_request"])
-        body = (wa.build_availability_message(req, company, contact_phone, ask_courier=ask_courier, note=note)
-                if mode in ("in_app", "twilio_sandbox")
-                else wa.build_quote_request(req, company, contact_phone))
-        msg, link, dup = await self._create_outbound(session["id"], sel, "quote_request", body, mode, key_extra="ask")
-        alert = await self._create_dealer_alert(session, sel, sup, company, contact_phone, body)
+        req = PartRequest(**(session.get("part_request") or {}))
+        resolved_part = (part_name or "").strip() or req.part_name or "Spare Part"
+        resolved_qty = quantity if quantity is not None else req.quantity
+        has_custom_form = bool((part_name or "").strip() or (product_details or "").strip() or quantity is not None or (note or "").strip())
+
+        if has_custom_form and mode == "click_to_chat":
+            body = wa.build_ask_availability_message(
+                part_name=resolved_part,
+                product_details=product_details,
+                quantity=resolved_qty,
+                company=company,
+                contact_phone=contact_phone,
+                customer_message=note,
+            )
+        elif mode in ("in_app", "twilio_sandbox"):
+            eff_req = req.model_copy(update={
+                "part_name": resolved_part,
+                "quantity": resolved_qty,
+            })
+            body = wa.build_availability_message(eff_req, company, contact_phone, ask_courier=ask_courier, note=note)
+        else:
+            body = wa.build_ask_availability_message(
+                part_name=resolved_part,
+                product_details=product_details,
+                quantity=resolved_qty,
+                company=company,
+                contact_phone=contact_phone,
+                customer_message=note,
+            )
+
+        norm_dealer_phone = norm_phone(sup.get("phone"), self.s.default_country_code)
+        direct_wa_link = wa.click_to_chat_link(norm_dealer_phone, body) if norm_dealer_phone else None
+        key_extra = f"ask:{resolved_part}:{resolved_qty}:{now_iso()}" if has_custom_form else "ask"
+        msg, link, dup = await self._create_outbound(session["id"], sel, "quote_request", body, mode, key_extra=key_extra)
+        final_wa_link = link or direct_wa_link
+        alert = await self._create_dealer_alert(
+            session, sel, sup, company, contact_phone, body,
+            part_name=resolved_part, product_details=product_details,
+            quantity=resolved_qty, whatsapp_link=final_wa_link,
+            allow_new=has_custom_form,
+        )
         queued = []
         if msg and mode == "in_app":
             await self._mark_contacted(msg)
@@ -261,7 +321,9 @@ class CommunicationService:
             "selected_supplier_id": sel["id"],
             "alert": alert,
             "message": msg,
-            "whatsapp_link": link,
+            "whatsapp_message": body,
+            "whatsapp_link": final_wa_link,
+            "dealer_phone": sup.get("phone"),
             "duplicate_skipped": dup,
             "_queued": queued,
         }
