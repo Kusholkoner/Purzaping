@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: partsfinder-api
+    runtime: docker
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: prod
+      - key: AUTH_MODE
+        value: local
+      - key: DB_BACKEND
+        value: sqlite
+      - key: SQLITE_DB_PATH
+        value: /data/partsfinder.db
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: ADMIN_API_KEY
+        generateValue: true
+      - key: INITIAL_RADIUS_KM
+        value: "5"
+      - key: MAX_RADIUS_KM
+        value: "10"
+      - key: ENABLE_TWILIO_FALLBACK
+        value: "false"
+      - key: CASHFREE_ENV
+        value: sandbox
+    disk:
+      name: partsfinder-data
+      mountPath: /data
+      sizeGB: 1

@@ -1,0 +1,54 @@
+# ---- Environment & Secrets ----
+.env
+.env.*
+!.env.example
+
+# ---- Local Databases & State ----
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+.local_db.json
+.local_db.json.*
+
+# ---- Python ----
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# ---- Frontend (Node / TypeScript / Vite) ----
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/build/
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---- Supabase Combined Script (kept from existing .gitignore; remove line to commit) ----
+supabase_setup.sql
+
+# ---- Logs, Temp, IDE & OS ----
+*.log
+*.tmp
+logs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
