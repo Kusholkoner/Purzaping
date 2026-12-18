@@ -135,28 +135,30 @@ Cashfree powers online full payments, configurable partial advance deposits (`DE
 
 ---
 
-## 6. Hosting & Deployment (Docker Backend + Static Frontend)
+## 6. Hosting & Deployment (Render Backend + Vercel Frontend)
 
-### A. Backend (Render / Railway / Fly.io via Docker)
-This repo includes `Dockerfile` and `render.yaml` configured for persistent SQLite storage (`/data/partsfinder.db`):
-1. Deploy the root directory as a **Docker Web Service** (e.g., on Render using `render.yaml`, or Railway/Fly.io using `Dockerfile`).
-2. Attach a persistent volume mounted at `/data` and set `SQLITE_DB_PATH=/data/partsfinder.db`.
-3. Set production environment variables:
-   - `APP_ENV=prod`
-   - `AUTH_MODE=local`
-   - `AUTH_SECRET=<strong-random-32+-chars>`
-   - `ADMIN_API_KEY=<strong-random-key>`
-   - `DB_BACKEND=sqlite`
-   - `PUBLIC_BASE_URL=https://your-backend.onrender.com`
-   - `CORS_ORIGINS=https://your-frontend.vercel.app`
-   - `WHATSAPP_*`, `CASHFREE_*`, `GOOGLE_MAPS_API_KEY`
+Deploy **Render first, then Vercel, then set `CORS_ORIGINS`** on Render so the two services can talk across origins.
 
-### B. Frontend (Vercel / Netlify)
-`frontend/vercel.json` is included for SPA routing:
-1. Connect `frontend/` in Vercel (Framework Preset: **Vite**, Build Command: `npm run build`, Output Directory: `dist`).
-2. Add environment variable in Vercel:
-   - `VITE_API_BASE_URL=https://your-backend.onrender.com`
-3. Deploy and verify `CORS_ORIGINS` on the backend includes your exact Vercel URL.
+### A. Step 1 — Backend on Render (Docker via `render.yaml`)
+This repo includes `Dockerfile` and `render.yaml` (`plan: starter`) configured with a 1 GB persistent `/data` disk (`SQLITE_DB_PATH=/data/partsfinder.db`), non-root `appuser` permissions, and `${PORT:-8000}` binding:
+1. Create a **Blueprint** (or Docker Web Service) on Render connected to the repository root (`render.yaml`).
+2. Render auto-generates `AUTH_SECRET` and `ADMIN_API_KEY`, sets `APP_ENV=prod`, `AUTH_MODE=local`, `DB_BACKEND=sqlite`, `PAYMENT_MODE=cashfree_sandbox`, and prompts you for `sync: false` variables:
+   - `CORS_ORIGINS`: temporarily enter `http://localhost:5173` (you will replace this with your live Vercel URL in Step 3).
+   - `PUBLIC_BASE_URL`: your Render backend URL (if left blank, `app/core/config.py` automatically falls back to `RENDER_EXTERNAL_URL`).
+   - Optional integration keys (`CASHFREE_CLIENT_ID`, `CASHFREE_CLIENT_SECRET`, `GEMINI_API_KEY`, `SARVAM_API_KEY`, `GOOGLE_MAPS_API_KEY`) and `WHATSAPP_*` if enabled.
+3. Wait for `/health` to return `{"ok": true, ...}` and copy your Render URL (e.g., `https://partsfinder-api.onrender.com`).
+
+### B. Step 2 — Frontend on Vercel (`frontend/vercel.json`)
+`frontend/vercel.json` configures Vite (`npm run build` -> `dist`) and SPA fallback rewrites:
+1. Import the repository in Vercel with **Root Directory** set to `frontend`.
+2. Add the frontend environment variable in Vercel:
+   - `VITE_API_BASE_URL=https://your-backend.onrender.com` *(no trailing slash)*
+3. Deploy and copy your live Vercel URL (e.g., `https://your-frontend.vercel.app`).
+
+### C. Step 3 — Connect Vercel Back to Render (`CORS_ORIGINS`)
+1. In Render -> **Environment**, update `CORS_ORIGINS` to your exact Vercel URL (e.g., `https://your-frontend.vercel.app`).
+2. *(Optional for Vercel preview URLs)* Also set `CORS_ORIGIN_REGEX=https://.*\.vercel\.app` (see `.env.example`).
+3. Save to trigger a Render redeploy and test login, search, and CSV export from the Vercel URL.
 
 ---
 

@@ -6,9 +6,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY scripts ./scripts
-RUN useradd -m appuser && chown -R appuser /srv
+RUN useradd -m appuser && mkdir -p /data && chown -R appuser:appuser /srv /data
 USER appuser
 EXPOSE 8000
-HEALTHCHECK --interval=30s --timeout=3s CMD curl -fs http://localhost:8000/health || exit 1
+HEALTHCHECK --interval=30s --timeout=3s CMD sh -c 'curl -fs http://localhost:${PORT:-8000}/health || exit 1'
 # One worker: the rate limiter is in-process. Scale with replicas behind a gateway/Redis limiter instead.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

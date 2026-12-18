@@ -1,7 +1,7 @@
 const TOKEN_KEY = "pf_access_token";
 const DEV_USER_KEY = "pf_dev_user";
 const ADMIN_KEY_STORAGE = "pf_admin_key";
-const API_BASE = ((import.meta as any).env?.VITE_API_BASE_URL || "").replace(/\/$/, "");
+export const API_BASE = ((import.meta as any).env?.VITE_API_BASE_URL || "").replace(/\/$/, "");
 
 export function getAuthHeaders(): Record<string, string> {
   const h: Record<string, string> = {};

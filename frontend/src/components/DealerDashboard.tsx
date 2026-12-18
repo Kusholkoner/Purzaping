@@ -23,7 +23,7 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { apiFetch, getAuthHeaders } from "../api";
+import { API_BASE, apiFetch, getAuthHeaders } from "../api";
 import {
   DealerAlert,
   DealerCustomer,
@@ -600,7 +600,7 @@ export const DealerDashboard: React.FC<Props> = ({
 
   const downloadExportCsv = async () => {
     if (!activeId) return;
-    const resp = await fetch(`/api/v1/dealer/suppliers/${activeId}/inventory/export-csv`, {
+    const resp = await fetch(`${API_BASE}/api/v1/dealer/suppliers/${activeId}/inventory/export-csv`, {
       headers: getAuthHeaders(),
     });
     const text = await resp.text();

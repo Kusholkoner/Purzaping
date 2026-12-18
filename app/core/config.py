@@ -1,5 +1,6 @@
+import os
 from functools import lru_cache
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,6 +36,7 @@ class Settings(BaseSettings):
     auth_secret: str = ""                 # HMAC signing key for local JWT/bearer tokens
     admin_api_key: str = ""
     cors_origins: str = ""                # comma-separated
+    cors_origin_regex: str = ""           # optional regex (e.g. https://.*\.vercel\.app)
     rate_limit_per_min: int = 60
 
     gemini_api_key: str = ""
@@ -81,6 +83,12 @@ class Settings(BaseSettings):
         if val not in ("demo", "cashfree_sandbox"):
             raise ValueError("PAYMENT_MODE must be 'demo' or 'cashfree_sandbox'")
         return val
+
+    @model_validator(mode="after")
+    def _fallback_render_url(self):
+        if not self.public_base_url:
+            self.public_base_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+        return self
 
     max_image_bytes: int = 8 * 1024 * 1024
     image_bucket: str = "part-images"

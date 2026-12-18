@@ -19,14 +19,21 @@ if settings.app_env == "prod" and settings.auth_mode == "disabled":
 app = FastAPI(title="Purzaping API", version="1.0.0")
 app.add_middleware(RateLimitMiddleware, per_min=settings.rate_limit_per_min)
 app.add_middleware(RequestIdMiddleware)
-origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()] if settings.cors_origins else []
+origins = [o.strip().rstrip("/") for o in settings.cors_origins.split(",") if o.strip()] if settings.cors_origins else []
 if settings.app_env == "dev":
     for dev_o in ("http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:5173", "http://127.0.0.1:3000"):
         if dev_o not in origins:
             origins.append(dev_o)
-if origins:
-    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
-                       allow_methods=["*"], allow_headers=["*"])
+origin_regex = settings.cors_origin_regex.strip() or None
+if origins or origin_regex:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_origin_regex=origin_regex,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 app.include_router(voice.router)
 app.include_router(core.router)
 app.include_router(maps.router)
