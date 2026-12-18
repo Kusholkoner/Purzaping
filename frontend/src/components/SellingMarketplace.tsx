@@ -249,7 +249,7 @@ export const SellingMarketplace: React.FC<Props> = ({ userLocation, companyName,
   const openWhatsapp = (phone: string, company?: string | null, part?: string | null) => {
     const url = buildWhatsappLink(
       phone,
-      `Hi ${company || "Seller"}, following up on my accepted PartsFinder surplus inquiry for ${part || "spare parts"}.`
+      `Hi ${company || "Seller"}, following up on my accepted Purzaping surplus inquiry for ${part || "spare parts"}.`
     );
     if (url) {
       window.open(url, "_blank", "noopener,noreferrer");

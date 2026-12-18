@@ -1,4 +1,4 @@
-# API quick reference
+# Purzaping API Quick Reference
 
 Base: `http://localhost:8000/api/v1` · interactive docs at `/docs` · all responses `{"status":"ok"|"error", ...}`
 Errors: `{"status":"error","error":{"code","message","details"}}`. Auth: `Authorization: Bearer <supabase token>`
@@ -23,6 +23,8 @@ curl -X POST $B/communication/select -H "$H" -d '{"session_id":"…","supplier_i
 curl -X POST $B/communication/send   -H "$H" -d '{"session_id":"…","mode":"twilio_sandbox","company_name":"XYZ Manufacturing","contact_phone":"9000011111"}'
 #  or single-click ask shop + dealer alert:
 curl -X POST $B/communication/ask-shop -H "$H" -d '{"session_id":"…","supplier_id":"…","mode":"twilio_sandbox","company_name":"XYZ Manufacturing","contact_phone":"9000011111"}'
+#  or multi-item quote request bundled per shop:
+curl -X POST $B/communication/quote-requests/batch -H "$H" -d '{"company_name":"XYZ Manufacturing","requests":[{"supplier_id":"…","items":[{"part_name":"Brake Pad","quantity":2},{"part_name":"Oil Filter","quantity":1}]}]}'
 #  click_to_chat → whatsapp_link per supplier (status link_generated) → after the user taps send:
 curl -X POST $B/communication/messages/{message_id}/confirm-sent
 #  twilio_sandbox → status queued → sent → delivered → read   (GET /communication/{session_id}/status)

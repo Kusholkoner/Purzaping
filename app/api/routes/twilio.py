@@ -121,8 +121,8 @@ async def twilio_call_alert(b: CallAlertIn, svc: Services = Svc, user: User = Me
     call_result = None
     if b.via_twilio_call:
         announcement = (
-            f"Hello, this is a PartsFinder buyer alert. {b.company_name} urgently needs {b.part_name}. "
-            + (f"Please call them back at {b.buyer_phone}." if b.buyer_phone else "Check your PartsFinder dashboard.")
+            f"Hello, this is a Purzaping buyer alert. {b.company_name} urgently needs {b.part_name}. "
+            + (f"Please call them back at {b.buyer_phone}." if b.buyer_phone else "Check your Purzaping dashboard.")
         )
         call_result = await svc.comm.twilio.place_voice_alert_call(e164, announcement)
     return {"status": "ok", "supplier_name": sup["name"], "tel_url": tel_url, "phone": e164, "twilio_call": call_result}

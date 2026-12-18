@@ -186,7 +186,7 @@ async def get_listing_seller_contact(listing_id: str, svc: Services = Svc, user:
     phone = row.get("contact_phone")
     digits = norm_phone(phone, svc.settings.default_country_code) if phone else None
     neg_msg = (
-        f"Hello {row.get('company_name', '')}, I saw your PartsFinder surplus listing for "
+        f"Hello {row.get('company_name', '')}, I saw your Purzaping surplus listing for "
         f"{row.get('part_name')} ({row.get('condition', 'surplus')}, ₹{row.get('unit_price')}/unit, "
         f"{row.get('quantity')} available). I would like to discuss price, quantity, and product condition."
     ).strip()

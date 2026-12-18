@@ -1,6 +1,6 @@
-# PartsFinder —  Spare Parts Marketplace
+# Purzaping — Spare Parts Marketplace
 
-PartsFinder connects buyers searching for car parts and spare parts with nearby shops within a **5 km radius** (expandable to **10 km**), enabling instant WhatsApp availability checks, multi-shop quote comparison, Cashfree checkout, pickup QR codes, and real-time order tracking.
+Purzaping connects buyers searching for car parts and spare parts with nearby shops within a **5 km radius** (expandable to **10 km**), enabling instant WhatsApp availability checks, multi-item & multi-shop quote comparison, Cashfree checkout, pickup QR codes, and real-time order tracking.
 
 ## Tech Stack
 

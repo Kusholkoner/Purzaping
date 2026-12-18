@@ -16,7 +16,7 @@ settings = get_settings()
 if settings.app_env == "prod" and settings.auth_mode == "disabled":
     raise RuntimeError("AUTH_MODE=disabled is not allowed when APP_ENV=prod")
 
-app = FastAPI(title="PartsFinder API", version="1.0.0")
+app = FastAPI(title="Purzaping API", version="1.0.0")
 app.add_middleware(RateLimitMiddleware, per_min=settings.rate_limit_per_min)
 app.add_middleware(RequestIdMiddleware)
 origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()] if settings.cors_origins else []

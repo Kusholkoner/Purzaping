@@ -288,26 +288,43 @@ export const OrdersPanel: React.FC<Props> = ({
           <div className="space-y-3">
             {inquiries.map((inq) => {
               const q = inq.quote || inq.quotation;
+              const respStatus =
+                inq.response_status ||
+                (inq.status === "closed" || q?.availability === "out_of_stock"
+                  ? "not_available"
+                  : q?.availability === "partial"
+                    ? "partial"
+                    : inq.status === "quoted" || q
+                      ? "available"
+                      : "pending");
+              const statusBadge =
+                respStatus === "available"
+                  ? { label: "Available", cls: "bg-emerald-100 text-emerald-800" }
+                  : respStatus === "partial"
+                    ? { label: "Partial", cls: "bg-amber-100 text-amber-800" }
+                    : respStatus === "not_available"
+                      ? { label: "Not Available", cls: "bg-red-100 text-red-700" }
+                      : { label: "Pending", cls: "bg-slate-100 text-slate-700" };
+              const items = inq.items && inq.items.length > 0 ? inq.items : null;
               const waUrl = inq.whatsapp_link || buildWhatsappLink(inq.supplier_phone, inq.message_body);
               return (
                 <div key={inq.id} className="rounded-xl border border-slate-200 p-4 space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="space-y-0.5">
+                    <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-bold text-sm text-slate-900">{inq.part_name}</span>
-                        {inq.quantity != null && (
-                          <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-                            Qty: {inq.quantity}
+                        {inq.is_multi_item && items && (
+                          <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-800">
+                            {items.length} Items
                           </span>
                         )}
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
-                            inq.status === "quoted"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : "bg-amber-100 text-amber-800"
-                          }`}
-                        >
-                          {inq.status}
+                        {inq.quantity != null && (
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                            Total Qty: {inq.quantity}
+                          </span>
+                        )}
+                        <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${statusBadge.cls}`}>
+                          {statusBadge.label}
                         </span>
                       </div>
                       <div className="text-slate-600 flex flex-wrap items-center gap-2">
@@ -316,7 +333,7 @@ export const OrdersPanel: React.FC<Props> = ({
                         </span>
                         <span>· {new Date(inq.created_at).toLocaleString()}</span>
                       </div>
-                      {inq.product_details && (
+                      {inq.product_details && !inq.is_multi_item && (
                         <div className="text-slate-600">Details: {inq.product_details}</div>
                       )}
                     </div>
@@ -343,31 +360,104 @@ export const OrdersPanel: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {q && (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-1">
-                      <div className="flex items-center gap-1.5 font-bold text-emerald-900">
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Dealer Quote Received
+                  {items && (inq.is_multi_item || items.length > 1) && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+                      <div className="text-[11px] font-semibold text-slate-600 uppercase tracking-wide">
+                        Requested Parts ({items.length})
                       </div>
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
-                        <span>
-                          Availability: <strong className="capitalize">{(q.availability || "").replace(/_/g, " ")}</strong>
-                        </span>
-                        {q.unit_price != null && (
-                          <span>
-                            Quoted Price: <strong>₹{Number(q.unit_price).toLocaleString()}/unit</strong>
-                          </span>
-                        )}
-                        {q.condition && (
-                          <span>
-                            Condition: <strong className="capitalize">{q.condition}</strong>
-                          </span>
-                        )}
-                        {q.stock_quantity != null && <span>Stock: {q.stock_quantity} pcs</span>}
-                        {q.shipping_cost != null && <span>Delivery Fee: ₹{q.shipping_cost}</span>}
-                        {q.delivery_days != null && <span>ETA: {q.delivery_days === 0 ? "Same day" : `${q.delivery_days} day(s)`}</span>}
-                      </div>
-                      {q.notes && <div className="text-slate-600 italic">&ldquo;{q.notes}&rdquo;</div>}
+                      {items.map((it) => {
+                        const itSt =
+                          it.status === "available"
+                            ? { label: "Available", cls: "bg-emerald-100 text-emerald-800" }
+                            : it.status === "partial"
+                              ? { label: "Partial", cls: "bg-amber-100 text-amber-800" }
+                              : it.status === "not_available"
+                                ? { label: "Not Available", cls: "bg-red-100 text-red-700" }
+                                : { label: "Pending", cls: "bg-slate-200 text-slate-700" };
+                        return (
+                          <div
+                            key={it.item_id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-semibold text-slate-900">
+                                {it.quantity}x {it.part_name}
+                              </span>
+                              {it.model_number && <span className="text-slate-500"> ({it.model_number})</span>}
+                              {it.product_details && <span className="text-slate-500"> · {it.product_details}</span>}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {it.quote?.unit_price != null && (
+                                <span className="font-bold text-slate-900 tabular-nums">
+                                  ₹{Number(it.quote.unit_price).toLocaleString()}/unit
+                                </span>
+                              )}
+                              {it.quote?.condition && (
+                                <span className="text-slate-600 capitalize">{it.quote.condition}</span>
+                              )}
+                              {it.quote?.brand && <span className="text-slate-600">{it.quote.brand}</span>}
+                              {(it.quote?.delivery_text || it.quote?.delivery_days != null) && (
+                                <span className="text-slate-600">
+                                  {it.quote.delivery_text ||
+                                    (it.quote.delivery_days === 0 ? "Same day" : `${it.quote.delivery_days}d ETA`)}
+                                </span>
+                              )}
+                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${itSt.cls}`}>
+                                {itSt.label}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
+                  )}
+
+                  {respStatus === "not_available" && !q?.unit_price ? (
+                    <div className="rounded-xl border border-red-200 bg-red-50/70 p-3 text-red-900">
+                      <span className="font-bold">Not Available:</span> {inq.supplier_name || "This shop"} marked this request as unavailable and closed it.
+                      {q?.notes ? ` (${q.notes})` : ""}
+                    </div>
+                  ) : (
+                    q && (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-1">
+                        <div className="flex items-center gap-1.5 font-bold text-emerald-900">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Dealer Quote Received
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
+                          <span>
+                            Status: <strong className="capitalize">{statusBadge.label}</strong>
+                          </span>
+                          {q.unit_price != null && (
+                            <span>
+                              Quoted Price: <strong>₹{Number(q.unit_price).toLocaleString()}/unit</strong>
+                            </span>
+                          )}
+                          {q.condition && (
+                            <span>
+                              Condition: <strong className="capitalize">{q.condition}</strong>
+                            </span>
+                          )}
+                          {q.brand && (
+                            <span>
+                              Brand: <strong>{q.brand}</strong>
+                            </span>
+                          )}
+                          {q.stock_quantity != null && <span>Stock: {q.stock_quantity} pcs</span>}
+                          {q.shipping_cost != null && <span>Delivery Fee: ₹{q.shipping_cost}</span>}
+                          {(q.delivery_text || q.delivery_days != null) && (
+                            <span>
+                              ETA: {q.delivery_text || (q.delivery_days === 0 ? "Same day" : `${q.delivery_days} day(s)`)}
+                            </span>
+                          )}
+                          {(q.warranty_text || q.warranty_months != null) && (
+                            <span>
+                              Warranty: {q.warranty_text || `${q.warranty_months} month(s)`}
+                            </span>
+                          )}
+                        </div>
+                        {q.notes && <div className="text-slate-600 italic">&ldquo;{q.notes}&rdquo;</div>}
+                      </div>
+                    )
                   )}
                 </div>
               );

@@ -90,6 +90,28 @@ function stockBadgeMeta(status?: string): { label: string; cls: string; order: n
   return { label: "Stock Unconfirmed", cls: "bg-slate-100 text-slate-600 border-slate-200", order: 2 };
 }
 
+interface SelectedQuoteItem {
+  key: string;
+  supplier_id: string;
+  supplier_name: string;
+  inventory_id?: string | null;
+  part_name: string;
+  model_number?: string | null;
+  manufacturer?: string | null;
+  product_details?: string | null;
+  quantity: number;
+  source: "listed" | "unlisted";
+}
+
+interface UnlistedQuoteDraft {
+  id: string;
+  part_name: string;
+  model_number: string;
+  product_details: string;
+  quantity: number;
+  checked: boolean;
+}
+
 export const UserWorkspace: React.FC<Props> = ({
   userLocation,
   gpsStatus,
@@ -124,6 +146,14 @@ export const UserWorkspace: React.FC<Props> = ({
   const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
   const [selectionNonce, setSelectionNonce] = useState(0);
   const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
+  const [selectedListedItems, setSelectedListedItems] = useState<SelectedQuoteItem[]>([]);
+  const [unlistedQuoteItems, setUnlistedQuoteItems] = useState<UnlistedQuoteDraft[]>([]);
+  const [showMultiQuotePanel, setShowMultiQuotePanel] = useState(false);
+  const [multiDraftPartName, setMultiDraftPartName] = useState("");
+  const [multiDraftModel, setMultiDraftModel] = useState("");
+  const [multiDraftDetails, setMultiDraftDetails] = useState("");
+  const [multiDraftQty, setMultiDraftQty] = useState<number>(1);
+  const [multiQuoteNote, setMultiQuoteNote] = useState("");
   const [warnings, setWarnings] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -612,7 +642,7 @@ export const UserWorkspace: React.FC<Props> = ({
   };
 
   const openWhatsAppShop = async (sup: Recommendation) => {
-    const prefill = `Hi ${sup.name}, I found your shop on PartsFinder. Do you have ${partRequest?.part_name || textQuery || "car parts"} in stock?`;
+    const prefill = `Hi ${sup.name}, I found your shop on Purzaping. Do you have ${partRequest?.part_name || textQuery || "car parts"} in stock?`;
     const direct = buildWhatsappLink(sup.phone, prefill);
     if (direct) {
       window.open(direct, "_blank", "noopener,noreferrer");
@@ -884,8 +914,163 @@ export const UserWorkspace: React.FC<Props> = ({
     }
   };
 
+  const toggleListedItemForQuote = (shop: Recommendation, inv: InventoryItem, fallbackIdx: number = 0) => {
+    const sid = shop.supplier_id || shop.id || "";
+    if (!sid) return;
+    const itemKey = `${sid}::${inv.inventory_id || inv.id || `${inv.part_name}::${fallbackIdx}`}`;
+    setSelectedListedItems((prev) => {
+      const exists = prev.some((x) => x.key === itemKey);
+      if (exists) return prev.filter((x) => x.key !== itemKey);
+      const details = [inv.condition ? `Condition: ${inv.condition}` : null, inv.description || null]
+        .filter(Boolean)
+        .join(" · ");
+      return [
+        ...prev,
+        {
+          key: itemKey,
+          supplier_id: sid,
+          supplier_name: shop.name,
+          inventory_id: inv.inventory_id || inv.id || null,
+          part_name: inv.part_name,
+          model_number: inv.model_number || null,
+          manufacturer: inv.manufacturer || null,
+          product_details: details || null,
+          quantity: 1,
+          source: "listed",
+        },
+      ];
+    });
+  };
+
+  const addUnlistedQuotePart = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const name = multiDraftPartName.trim();
+    if (!name) {
+      setNotice("Enter a spare part name to add it to your multi-part quote list.");
+      return;
+    }
+    const draftId = `unlisted-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setUnlistedQuoteItems((prev) => [
+      ...prev,
+      {
+        id: draftId,
+        part_name: name,
+        model_number: multiDraftModel.trim(),
+        product_details: multiDraftDetails.trim(),
+        quantity: Math.max(1, Number(multiDraftQty) || 1),
+        checked: true,
+      },
+    ]);
+    setMultiDraftPartName("");
+    setMultiDraftModel("");
+    setMultiDraftDetails("");
+    setMultiDraftQty(1);
+    setNotice(null);
+  };
+
   const requestQuotesMultiShop = async () => {
-    if (multiSelectedIds.length === 0) return;
+    const checkedUnlisted = unlistedQuoteItems.filter((x) => x.checked);
+    const hasBundledItems = selectedListedItems.length > 0 || checkedUnlisted.length > 0;
+    if (!hasBundledItems && multiSelectedIds.length === 0) return;
+
+    if (hasBundledItems) {
+      const bundles = new Map<string, any[]>();
+      for (const it of selectedListedItems) {
+        const list = bundles.get(it.supplier_id) || [];
+        list.push({
+          inventory_id: it.inventory_id || undefined,
+          part_name: it.part_name,
+          model_number: it.model_number || undefined,
+          manufacturer: it.manufacturer || undefined,
+          product_details: it.product_details || undefined,
+          quantity: Math.max(1, it.quantity || 1),
+          source: "listed",
+        });
+        bundles.set(it.supplier_id, list);
+      }
+
+      if (checkedUnlisted.length > 0) {
+        const targetShops =
+          multiSelectedIds.length > 0
+            ? multiSelectedIds
+            : Array.from(bundles.keys());
+        if (targetShops.length === 0) {
+          setShowMultiQuotePanel(true);
+          setNotice("Check at least one recommended shop card below to send your selected unlisted part(s).");
+          return;
+        }
+        for (const sid of targetShops) {
+          const list = bundles.get(sid) || [];
+          for (const u of checkedUnlisted) {
+            list.push({
+              part_name: u.part_name,
+              model_number: u.model_number || undefined,
+              product_details: u.product_details || undefined,
+              quantity: Math.max(1, u.quantity || 1),
+              source: "unlisted",
+            });
+          }
+          bundles.set(sid, list);
+        }
+      }
+
+      setLoading(true);
+      setNotice(null);
+      try {
+        const res = await apiFetch<{
+          status: string;
+          session_id?: string;
+          requests?: Array<{
+            supplier?: { id: string; name: string };
+            message?: { id: string };
+            whatsapp_link?: string | null;
+            item_count?: number;
+          }>;
+        }>("/api/v1/communication/quote-requests/batch", {
+          method: "POST",
+          body: JSON.stringify({
+            session_id: sessionId || undefined,
+            mode: "auto",
+            company_name: companyName || "Buyer Company",
+            contact_phone: contactPhone || undefined,
+            ask_courier: true,
+            note: multiQuoteNote.trim() || undefined,
+            requests: Array.from(bundles.entries()).map(([supplier_id, items]) => ({
+              supplier_id,
+              items,
+            })),
+          }),
+        });
+        const links: Record<string, { link: string; messageId: string }> = {};
+        for (const r of res.requests || []) {
+          if (r.whatsapp_link && r.supplier?.id && r.message?.id) {
+            links[r.supplier.id] = { link: r.whatsapp_link, messageId: r.message.id };
+          }
+        }
+        if (Object.keys(links).length > 0) {
+          setWaLinks((prev) => ({ ...prev, ...links }));
+        }
+        const totalBundledItems = Array.from(bundles.values()).reduce((acc, arr) => acc + arr.length, 0);
+        setMultiSelectedIds([]);
+        setSelectedListedItems([]);
+        setUnlistedQuoteItems((prev) => prev.filter((x) => !x.checked));
+        setMultiQuoteNote("");
+        if (!sessionId && res.session_id) setSessionId(res.session_id);
+        setNotice(
+          `Combined quote request sent to ${res.requests?.length || bundles.size} shop(s) (${totalBundledItems} item${totalBundledItems === 1 ? "" : "s"}). Track replies in Orders → Availability Inquiries.`
+        );
+        if (res.session_id || sessionId) {
+          await refreshSession(res.session_id || sessionId!);
+        }
+        onOrderOrNotificationChange?.();
+      } catch (err: any) {
+        setNotice(err.message || "Could not send combined quote requests.");
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     setLoading(true);
     setNotice(null);
     try {
@@ -1384,14 +1569,34 @@ export const UserWorkspace: React.FC<Props> = ({
               <option value="rating">Sort: Rating</option>
             </select>
           </div>
-          {multiSelectedIds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowMultiQuotePanel((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-semibold transition ${
+              showMultiQuotePanel || selectedListedItems.length > 0 || unlistedQuoteItems.some((x) => x.checked)
+                ? "border-blue-300 bg-blue-50 text-blue-800"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Multi-Part Quote
+            {(selectedListedItems.length + unlistedQuoteItems.filter((x) => x.checked).length) > 0 && (
+              <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                {selectedListedItems.length + unlistedQuoteItems.filter((x) => x.checked).length}
+              </span>
+            )}
+          </button>
+          {(multiSelectedIds.length > 0 || selectedListedItems.length > 0 || unlistedQuoteItems.some((x) => x.checked)) && (
             <button
               type="button"
               onClick={requestQuotesMultiShop}
               disabled={loading}
               className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700 shadow-xs"
             >
-              <Send className="h-3.5 w-3.5" /> Request Quotes ({multiSelectedIds.length})
+              <Send className="h-3.5 w-3.5" />{" "}
+              {selectedListedItems.length + unlistedQuoteItems.filter((x) => x.checked).length > 0
+                ? `Request Quotes (${selectedListedItems.length + unlistedQuoteItems.filter((x) => x.checked).length} items)`
+                : `Request Quotes (${multiSelectedIds.length})`}
             </button>
           )}
           {sessionId && (
@@ -1405,6 +1610,168 @@ export const UserWorkspace: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {/* Multi-Select Unlisted Parts & Quote Bundle Tray */}
+      {(showMultiQuotePanel || selectedListedItems.length > 0 || unlistedQuoteItems.length > 0) && (
+        <div className="rounded-2xl border border-blue-200 bg-blue-50/40 p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-slate-900 text-sm">Multi-Part Quote Basket</h3>
+              <p className="text-slate-600">
+                Add unlisted spare parts and/or check listed items &amp; shop cards below, then click{" "}
+                <strong>Request Quotes</strong> to send one combined request per shop. Single-item{" "}
+                <strong>Ask Availability</strong> stays separate.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowMultiQuotePanel((p) => !p)}
+              className="text-slate-500 hover:text-slate-800 font-semibold"
+            >
+              {showMultiQuotePanel ? "Hide form" : "Add unlisted part"}
+            </button>
+          </div>
+
+          {showMultiQuotePanel && (
+            <form onSubmit={addUnlistedQuotePart} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-white rounded-xl border border-blue-100 p-3">
+              <div className="sm:col-span-4">
+                <label className="block font-semibold text-slate-700 mb-1">Unlisted Part Name *</label>
+                <input
+                  value={multiDraftPartName}
+                  onChange={(e) => setMultiDraftPartName(e.target.value)}
+                  placeholder="e.g. Front Brake Pad Set"
+                  className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block font-semibold text-slate-700 mb-1">Part / Model No.</label>
+                <input
+                  value={multiDraftModel}
+                  onChange={(e) => setMultiDraftModel(e.target.value)}
+                  placeholder="Optional OEM / part code"
+                  className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block font-semibold text-slate-700 mb-1">Details / Vehicle</label>
+                <input
+                  value={multiDraftDetails}
+                  onChange={(e) => setMultiDraftDetails(e.target.value)}
+                  placeholder="e.g. Swift 2021, OEM preferred"
+                  className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div className="sm:col-span-1">
+                <label className="block font-semibold text-slate-700 mb-1">Qty</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={multiDraftQty}
+                  onChange={(e) => setMultiDraftQty(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+                />
+              </div>
+              <div className="sm:col-span-1">
+                <button
+                  type="submit"
+                  className="w-full inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 font-semibold text-white hover:bg-slate-800"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add
+                </button>
+              </div>
+            </form>
+          )}
+
+          {(unlistedQuoteItems.length > 0 || selectedListedItems.length > 0) && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-2">
+                {unlistedQuoteItems.map((u) => (
+                  <label
+                    key={u.id}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-2.5 py-1.5 cursor-pointer transition ${
+                      u.checked ? "border-blue-400 bg-white text-slate-900 shadow-2xs" : "border-slate-200 bg-slate-50 text-slate-500"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={u.checked}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setUnlistedQuoteItems((prev) =>
+                          prev.map((x) => (x.id === u.id ? { ...x, checked: next } : x))
+                        );
+                      }}
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <span className="font-semibold">
+                      {u.quantity}x {u.part_name}
+                    </span>
+                    {u.model_number && <span className="text-slate-500">({u.model_number})</span>}
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                      Unlisted
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setUnlistedQuoteItems((prev) => prev.filter((x) => x.id !== u.id));
+                      }}
+                      className="text-slate-400 hover:text-red-600"
+                      title="Remove item"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </label>
+                ))}
+
+                {selectedListedItems.map((it) => (
+                  <div
+                    key={it.key}
+                    className="inline-flex items-center gap-2 rounded-xl border border-emerald-300 bg-white px-2.5 py-1.5 text-slate-900"
+                  >
+                    <input
+                      type="checkbox"
+                      checked
+                      onChange={() => setSelectedListedItems((prev) => prev.filter((x) => x.key !== it.key))}
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <span className="font-semibold">
+                      {it.quantity}x {it.part_name}
+                    </span>
+                    <span className="text-slate-500">@ {it.supplier_name}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <input
+                  value={multiQuoteNote}
+                  onChange={(e) => setMultiQuoteNote(e.target.value)}
+                  placeholder="Optional note for dealer(s), e.g., need OEM / urgent delivery..."
+                  className="flex-1 min-w-[220px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                />
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-600">
+                    {multiSelectedIds.length > 0
+                      ? `${multiSelectedIds.length} shop(s) checked`
+                      : selectedListedItems.length > 0
+                        ? "Routed to item shop(s)"
+                        : "Check shop card(s) below"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={requestQuotesMultiShop}
+                    disabled={loading}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" /> Request Quotes
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Sticky Map + Scannable Shop List */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -1565,6 +1932,8 @@ export const UserWorkspace: React.FC<Props> = ({
                         </div>
                         {s.inventory.slice(0, 3).map((inv, invIdx) => {
                           const invId = inv.inventory_id || inv.id;
+                          const itemKey = `${sid}::${invId || `${inv.part_name}::${invIdx}`}`;
+                          const isItemChecked = selectedListedItems.some((x) => x.key === itemKey);
                           const inStock = inv.quantity == null || Number(inv.quantity) > 0;
                           const canPurchase = Boolean(invId) && inv.unit_price != null && Number(inv.unit_price) > 0 && inStock;
                           return (
@@ -1579,9 +1948,19 @@ export const UserWorkspace: React.FC<Props> = ({
                                   openProductDetail(s, inv);
                                 }
                               }}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-100 bg-white px-2.5 py-2 text-xs text-slate-800 hover:border-blue-300 hover:bg-blue-50/40 cursor-pointer transition"
+                              className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs text-slate-800 hover:border-blue-300 hover:bg-blue-50/40 cursor-pointer transition ${
+                                isItemChecked ? "border-blue-400 bg-blue-50/50" : "border-emerald-100 bg-white"
+                              }`}
                             >
                               <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <input
+                                  type="checkbox"
+                                  checked={isItemChecked}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={() => toggleListedItemForQuote(s, inv, invIdx)}
+                                  className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-blue-600"
+                                  title="Check item for multi-part Request Quotes"
+                                />
                                 {inv.image_url ? (
                                   <img
                                     src={inv.image_url}
@@ -2486,8 +2865,11 @@ export const UserWorkspace: React.FC<Props> = ({
                       .toLowerCase()
                       .includes(q);
                   })
-                  .map((p) => {
+                  .map((p, pIdx) => {
                     const pid = p.inventory_id || p.id || p.part_name;
+                    const catalogSid = catalogShop.supplier_id || catalogShop.id || "";
+                    const itemKey = `${catalogSid}::${p.inventory_id || p.id || `${p.part_name}::${pIdx}`}`;
+                    const isItemChecked = selectedListedItems.some((x) => x.key === itemKey);
                     const inStock = p.quantity == null || Number(p.quantity) > 0;
                     const canPurchase = Boolean(p.inventory_id || p.id) && p.unit_price != null && Number(p.unit_price) > 0 && inStock;
                     return (
@@ -2502,9 +2884,19 @@ export const UserWorkspace: React.FC<Props> = ({
                             openProductDetail(catalogShop, p);
                           }
                         }}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 hover:border-blue-300 hover:bg-blue-50/30 cursor-pointer transition"
+                        className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 hover:border-blue-300 hover:bg-blue-50/30 cursor-pointer transition ${
+                          isItemChecked ? "border-blue-400 bg-blue-50/50" : "border-slate-200 bg-white"
+                        }`}
                       >
                         <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={isItemChecked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => toggleListedItemForQuote(catalogShop, p, pIdx)}
+                            className="h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600"
+                            title="Check item for multi-part Request Quotes"
+                          />
                           {p.image_url ? (
                             <img
                               src={p.image_url}
@@ -3074,7 +3466,7 @@ export const UserWorkspace: React.FC<Props> = ({
                     Inquiry Saved (ID: {askResult.alert.id.slice(0, 8)})
                   </div>
                   <div>
-                    Recorded in PartsFinder database and sent to {askTarget.name}&apos;s Quote Requests section.
+                    Recorded in Purzaping database and sent to {askTarget.name}&apos;s Quote Requests section.
                   </div>
                 </div>
 

@@ -20,6 +20,7 @@ from app.core.geo import norm_phone
 from app.services import inventory as inv
 from app.services.discovery.service import resolve_supplier_phone, resolve_supplier_view
 from app.services.media import validate_image
+from app.services.communication import normalize_alert_record, summarize_alert_parts
 from app.services.voice.pipeline import VoicePipeline
 from app.services import whatsapp as wa
 
@@ -378,7 +379,7 @@ async def supplier_contact(supplier_id: str, session_id: str | None = None, svc:
         raise AppError("supplier_not_found", "Supplier not found.", 404)
     phone, source = await resolve_supplier_phone(view, getattr(svc.discovery, "places", None))
     digits = norm_phone(phone, svc.settings.default_country_code) if phone else None
-    wa_text = "Hi, I found your shop on PartsFinder. Do you have the part I need in stock?"
+    wa_text = "Hi, I found your shop on Purzaping. Do you have the part I need in stock?"
     verified = bool(view.get("verified") or view.get("kyc_status") == "verified")
     return {
         "status": "ok",
@@ -462,13 +463,69 @@ async def comm_ask_shop(b: AskShopIn, bg: BackgroundTasks, svc: Services = Svc, 
     return {"status": "ok", **out}
 
 
+class QuoteRequestItemIn(BaseModel):
+    inventory_id: str | None = None
+    part_name: str = Field(min_length=1, max_length=200)
+    model_number: str | None = Field(None, max_length=120)
+    manufacturer: str | None = Field(None, max_length=120)
+    product_details: str | None = Field(None, max_length=1000)
+    quantity: int = Field(1, ge=1, le=10000)
+    source: Literal["listed", "unlisted", "search"] = "unlisted"
+
+
+class ShopQuoteBundleIn(BaseModel):
+    supplier_id: str
+    items: list[QuoteRequestItemIn] = Field(min_length=1, max_length=50)
+
+
+class MultiQuoteRequestIn(BaseModel):
+    session_id: str | None = None
+    mode: str = Field("auto", pattern=_MSG_MODE)
+    company_name: str = Field(min_length=2, max_length=120)
+    contact_phone: str | None = Field(None, max_length=20)
+    ask_courier: bool = True
+    note: str | None = Field(None, max_length=500)
+    requests: list[ShopQuoteBundleIn] = Field(min_length=1, max_length=20)
+
+
+@router.post("/communication/quote-requests/batch", tags=["communication"])
+async def comm_multi_quote_requests(b: MultiQuoteRequestIn, bg: BackgroundTasks, svc: Services = Svc, user: User = Me):
+    """Bundle multiple requested items per shop into combined quote request(s) routed to each dealership."""
+    if b.session_id:
+        s = await svc.sessions.get_owned(b.session_id, user.id)
+    else:
+        all_items = [it.model_dump() for req in b.requests for it in req.items]
+        summary_name, total_qty = summarize_alert_parts(all_items)
+        s = await svc.sessions.create(user.id, "en-IN", None, None, "text")
+        await svc.repo.update("search_sessions", s["id"], {
+            "part_request": {
+                "part_name": summary_name,
+                "quantity": total_qty,
+            }
+        })
+        s = await svc.repo.get("search_sessions", s["id"])
+    out = await svc.comm.create_multi_quote_requests(
+        s,
+        [r.model_dump() for r in b.requests],
+        b.mode,
+        b.company_name,
+        b.contact_phone,
+        ask_courier=b.ask_courier,
+        note=b.note,
+    )
+    for mid in out.pop("_queued"):
+        bg.add_task(svc.comm.dispatch, mid)
+    return {"status": "ok", "session_id": s["id"], **out}
+
+
 @router.get("/inquiries/availability/mine", tags=["communication"])
 async def my_availability_inquiries(svc: Services = Svc, user: User = Me):
-    """Return authenticated customer's saved Ask Availability inquiries and dealer quote responses."""
+    """Return authenticated customer's saved Ask Availability and multi-item quote inquiries."""
     all_alerts = await svc.repo.select("dealer_alerts", {"buyer_user_id": user.id}, order="created_at", desc=True)
     sups_cache: dict[str, dict | None] = {}
     out = []
-    for a in all_alerts:
+    for raw_a in all_alerts:
+        a = normalize_alert_record(raw_a)
         sid = a.get("supplier_id")
         if sid and sid not in sups_cache:
             sups_cache[sid] = await svc.repo.get("suppliers", sid)

@@ -20,7 +20,7 @@ export const AuthScreen: React.FC<Props> = ({
   const [phone, setPhone] = useState("+91 ");
   const [role, setRole] = useState<"buyer" | "supplier">("buyer");
   const [companyName, setCompanyName] = useState("");
-  const [companyAddress, setCompanyAddress] = useState("Bhosari MIDC, Pune");
+  const [companyAddress, setCompanyAddress] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -66,7 +66,7 @@ export const AuthScreen: React.FC<Props> = ({
       <div className="flex items-center justify-between mb-6">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500">
-            PartsFinder Account
+            Purzaping Account
           </p>
           <h2 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
             {tab === "login" ? "Sign In" : "Create Account"}
@@ -260,14 +260,14 @@ export const AuthScreen: React.FC<Props> = ({
         />
         <div className="relative z-10 flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-[#0B1120] font-bold text-sm tracking-tighter">
-            PF
+            PZ
           </div>
-          <span className="text-sm font-semibold tracking-[0.22em] uppercase">PartsFinder</span>
+          <span className="text-sm font-semibold tracking-[0.22em] uppercase">Purzaping</span>
         </div>
 
         <div className="relative z-10 my-12 space-y-6 max-w-lg">
           <h1 className="text-4xl lg:text-5xl font-bold tracking-tight leading-[1.08]">
-            Car &amp; Spare Parts.
+            Spare Parts.
             <br />
             <span className="text-slate-400">Found Within 5 km.</span>
           </h1>

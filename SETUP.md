@@ -1,4 +1,4 @@
-# PartsFinder — Full Implementation, Configuration & Hosting Guide
+# Purzaping — Full Implementation, Configuration & Hosting Guide
 
 ## 1. Local Setup (FastAPI + SQLite + React/Vite)
 
@@ -50,7 +50,7 @@ Open `http://localhost:5173`. Vite proxies `/api` and `/health` to `http://127.0
 
 ## 2. Primary Messaging Setup: Meta WhatsApp Business Cloud API (Required for Automated WhatsApp)
 
-PartsFinder uses **Meta WhatsApp Business Cloud API** as the primary `MessagingProvider` (`MetaWhatsAppProvider` in `app/services/messaging.py`) for:
+Purzaping uses **Meta WhatsApp Business Cloud API** as the primary `MessagingProvider` (`MetaWhatsAppProvider` in `app/services/messaging.py`) for:
 - **"Ask availability"** requests to shops
 - **Quote received** notifications
 - **Order status** updates (`Order Placed`, `Ready for Pickup` / `Out for Delivery`, `Completed`, `Cancelled`)

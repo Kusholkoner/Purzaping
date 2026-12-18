@@ -2,6 +2,7 @@
 CSV stock management, incoming quote requests, and order lifecycle updates."""
 from datetime import datetime, timedelta, timezone
 import re
+from typing import Literal
 from fastapi import APIRouter, Depends, File, Header, Query, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
@@ -12,6 +13,7 @@ from app.core.geo import norm_model, norm_phone
 from app.core.security import User, get_current_user, require_roles
 from app.deps import Services, get_services
 from app.services import inventory as inv
+from app.services.communication import normalize_alert_record
 from app.services.orders import compute_payment_status
 
 router = APIRouter(prefix="/api/v1/dealer", tags=["dealer"])
@@ -286,14 +288,16 @@ async def dealer_list_connectors(supplier_id: str, svc: Services = Svc, user: Us
 async def _enrich_alerts(svc: Services, alerts: list[dict]) -> list[dict]:
     out = []
     user_cache: dict[str, dict | None] = {}
-    for a in alerts:
-        item = dict(a)
+    for raw in alerts:
+        item = normalize_alert_record(raw)
         uid = item.get("buyer_user_id")
         if uid and uid not in user_cache:
             user_cache[uid] = await svc.repo.get("users", uid)
         u = user_cache.get(uid) or {}
         if not item.get("contact_phone") and u.get("phone"):
             item["contact_phone"] = u["phone"]
+        if not item.get("contact_email") and u.get("email"):
+            item["contact_email"] = u["email"]
         if not item.get("company_name") and u.get("full_name"):
             item["company_name"] = u["full_name"]
         out.append(item)
@@ -313,72 +317,264 @@ async def dealer_alerts(supplier_id: str | None = None, svc: Services = Svc, use
     return {"status": "ok", "alerts": await _enrich_alerts(svc, [a for a in all_alerts if a["supplier_id"] in owned_ids])}
 
 
+def _canonical_availability(val: str | None) -> str:
+    raw = (val or "in_stock").strip().lower()
+    if raw in ("available", "in_stock"):
+        return "in_stock"
+    if raw in ("not_available", "out_of_stock"):
+        return "out_of_stock"
+    if raw == "partial":
+        return "partial"
+    return "in_stock"
+
+
+def _canonical_item_status(val: str | None) -> str:
+    raw = (val or "available").strip().lower()
+    if raw in ("in_stock", "available"):
+        return "available"
+    if raw in ("out_of_stock", "not_available"):
+        return "not_available"
+    if raw == "partial":
+        return "partial"
+    return "pending"
+
+
+class AlertItemQuoteIn(BaseModel):
+    item_id: str | None = None
+    part_name: str | None = Field(None, max_length=200)
+    status: str = Field("available", pattern="^(pending|available|not_available|partial|in_stock|out_of_stock)$")
+    unit_price: float | None = Field(None, ge=0)
+    stock_quantity: int | None = Field(None, ge=0)
+    condition: str | None = Field(None, max_length=60)
+    brand: str | None = Field(None, max_length=120)
+    delivery_days: float | None = Field(None, ge=0)
+    delivery_text: str | None = Field(None, max_length=120)
+    shipping_cost: float | None = Field(None, ge=0)
+    warranty_months: float | None = Field(None, ge=0)
+    warranty_text: str | None = Field(None, max_length=120)
+    notes: str | None = Field(None, max_length=500)
+
+
 class AlertRespondIn(BaseModel):
-    availability: str = Field("in_stock", pattern="^(in_stock|partial|out_of_stock)$")
+    availability: str = Field("in_stock", pattern="^(in_stock|available|partial|out_of_stock|not_available)$")
+    response_status: Literal["pending", "available", "not_available", "partial"] | None = None
     stock_quantity: int | None = Field(None, ge=0)
     unit_price: float | None = Field(None, ge=0)
     shipping_cost: float | None = Field(None, ge=0)
     delivery_days: float | None = Field(None, ge=0)
     delivery_text: str | None = Field(None, max_length=120)
     pickup_window: str | None = Field(None, max_length=120)
-    condition: str = Field("new", pattern="^(new|used|surplus|refurbished)$")
+    condition: str | None = Field("new", max_length=60)
     ttl_hours: int = Field(24, ge=1, le=72)
-    brand: str | None = None
+    brand: str | None = Field(None, max_length=120)
     warranty_months: float | None = Field(None, ge=0)
+    warranty_text: str | None = Field(None, max_length=120)
     notes: str | None = Field(None, max_length=500)
-    status: str = Field("quoted", pattern="^(viewed|quoted|contacted|closed)$")
+    status: str | None = Field(None, pattern="^(viewed|quoted|contacted|closed)$")
+    item_quotes: list[AlertItemQuoteIn] | None = None
 
 
 @router.post("/alerts/{alert_id}/respond")
 async def dealer_respond_alert(alert_id: str, b: AlertRespondIn, svc: Services = Svc, user: User = DealerUser,
                                x_admin_key: str | None = Header(None)):
-    alert = await svc.repo.get("dealer_alerts", alert_id)
-    if not alert:
+    raw_alert = await svc.repo.get("dealer_alerts", alert_id)
+    if not raw_alert:
         raise AppError("alert_not_found", "Alert not found.", 404)
+    alert = normalize_alert_record(raw_alert)
     sup = await _owned_supplier(svc, alert["supplier_id"], user, x_admin_key)
+
+    canon_avail = _canonical_availability(b.availability)
+    is_not_available = (
+        canon_avail == "out_of_stock"
+        or b.response_status == "not_available"
+        or (b.status == "closed" and not b.item_quotes)
+    )
+    quoted_at = now_iso()
+
+    if is_not_available and not b.item_quotes:
+        updated_items = [{**it, "status": "not_available", "quote": None} for it in alert["items"]]
+        quote_record = {
+            "availability": "out_of_stock",
+            "response_status": "not_available",
+            "notes": b.notes,
+            "quoted_at": quoted_at,
+            "supplier_name": sup.get("name"),
+            "supplier_phone": sup.get("phone"),
+        }
+        patch = {
+            "status": "closed",
+            "response_status": "not_available",
+            "items": updated_items,
+            "quote": quote_record,
+            "quoted_at": quoted_at,
+        }
+        updated_alert = normalize_alert_record(await svc.repo.update("dealer_alerts", alert_id, patch))
+        quotation = None
+        notified_buyer = False
+        if alert.get("session_id") and alert.get("selected_supplier_id") and not alert.get("is_multi_item"):
+            session = await svc.repo.get("search_sessions", alert["session_id"])
+            if session:
+                quotation = await svc.quotes.ingest(
+                    session,
+                    alert["selected_supplier_id"],
+                    fields={"availability": "out_of_stock", "declined": True, "notes": b.notes},
+                    source="manual",
+                )
+                notified_buyer = True
+        if alert.get("buyer_user_id") and svc.messaging:
+            await svc.messaging.notify(
+                user_id=alert["buyer_user_id"],
+                title=f"Unavailable from {sup['name']}: {alert['part_name']}",
+                body=f"{sup['name']} marked your quote request for {alert['part_name']} as Not Available.",
+                kind="quote_received",
+                ref_id=alert_id,
+                link_tab="orders",
+                phone=alert.get("contact_phone") if not notified_buyer else None,
+                send_whatsapp=not notified_buyer,
+            )
+        return {"status": "ok", "alert": updated_alert, "quotation": quotation}
+
+    # Option 2: Available or Partial (overall or per-item breakdown)
+    updated_items = [dict(it) for it in alert["items"]]
+    if b.item_quotes:
+        by_id = {iq.item_id: iq for iq in b.item_quotes if iq.item_id}
+        by_name = {(iq.part_name or "").strip().lower(): iq for iq in b.item_quotes if iq.part_name}
+        for idx, it in enumerate(updated_items):
+            match = by_id.get(it.get("item_id")) or by_name.get((it.get("part_name") or "").strip().lower())
+            if not match and idx < len(b.item_quotes) and not b.item_quotes[idx].item_id:
+                match = b.item_quotes[idx]
+            if not match:
+                continue
+            item_st = _canonical_item_status(match.status)
+            it["status"] = item_st
+            if item_st == "not_available":
+                it["quote"] = {"availability": "out_of_stock", "notes": match.notes} if match.notes else None
+            else:
+                it["quote"] = {
+                    "availability": "partial" if item_st == "partial" else "in_stock",
+                    "unit_price": match.unit_price,
+                    "stock_quantity": match.stock_quantity,
+                    "condition": match.condition or b.condition,
+                    "brand": match.brand or b.brand,
+                    "delivery_days": match.delivery_days if match.delivery_days is not None else b.delivery_days,
+                    "delivery_text": match.delivery_text or b.delivery_text,
+                    "shipping_cost": match.shipping_cost if match.shipping_cost is not None else b.shipping_cost,
+                    "warranty_months": match.warranty_months if match.warranty_months is not None else b.warranty_months,
+                    "warranty_text": match.warranty_text or b.warranty_text,
+                    "notes": match.notes,
+                }
+        statuses = {it.get("status", "pending") for it in updated_items}
+        if statuses == {"not_available"}:
+            derived_resp_status = "not_available"
+            canon_avail = "out_of_stock"
+            target_status = "closed"
+        elif "partial" in statuses or ("available" in statuses and ("not_available" in statuses or "pending" in statuses)):
+            derived_resp_status = "partial"
+            canon_avail = "partial"
+            target_status = b.status or "quoted"
+        elif "available" in statuses:
+            derived_resp_status = "available"
+            canon_avail = "in_stock"
+            target_status = b.status or "quoted"
+        else:
+            derived_resp_status = b.response_status or ("partial" if canon_avail == "partial" else "available")
+            target_status = b.status or "quoted"
+    else:
+        derived_resp_status = b.response_status or ("partial" if canon_avail == "partial" else "available")
+        target_status = b.status or "quoted"
+        single_item_quote = {
+            "availability": canon_avail,
+            "unit_price": b.unit_price,
+            "stock_quantity": b.stock_quantity,
+            "condition": b.condition,
+            "brand": b.brand,
+            "delivery_days": b.delivery_days,
+            "delivery_text": b.delivery_text,
+            "shipping_cost": b.shipping_cost,
+            "warranty_months": b.warranty_months,
+            "warranty_text": b.warranty_text,
+            "notes": b.notes,
+        }
+        for it in updated_items:
+            it["status"] = derived_resp_status
+            it["quote"] = single_item_quote
+
+    priced_items = [
+        it["quote"]["unit_price"]
+        for it in updated_items
+        if it.get("status") != "not_available" and (it.get("quote") or {}).get("unit_price") is not None
+    ]
+    eff_unit_price = b.unit_price if b.unit_price is not None else (priced_items[0] if len(priced_items) == 1 else None)
+    eff_brand = b.brand or next(((it.get("quote") or {}).get("brand") for it in updated_items if (it.get("quote") or {}).get("brand")), None)
+    eff_condition = b.condition or next(((it.get("quote") or {}).get("condition") for it in updated_items if (it.get("quote") or {}).get("condition")), "new")
+    eff_delivery_days = b.delivery_days if b.delivery_days is not None else next(
+        ((it.get("quote") or {}).get("delivery_days") for it in updated_items if (it.get("quote") or {}).get("delivery_days") is not None),
+        None,
+    )
+    eff_delivery_text = b.delivery_text or next(
+        ((it.get("quote") or {}).get("delivery_text") for it in updated_items if (it.get("quote") or {}).get("delivery_text")),
+        None,
+    )
+    eff_warranty_months = b.warranty_months if b.warranty_months is not None else next(
+        ((it.get("quote") or {}).get("warranty_months") for it in updated_items if (it.get("quote") or {}).get("warranty_months") is not None),
+        None,
+    )
+    eff_warranty_text = b.warranty_text or next(
+        ((it.get("quote") or {}).get("warranty_text") for it in updated_items if (it.get("quote") or {}).get("warranty_text")),
+        None,
+    )
+
     quote_record = {
-        "availability": b.availability,
+        "availability": canon_avail,
+        "response_status": derived_resp_status,
         "stock_quantity": b.stock_quantity,
-        "unit_price": b.unit_price,
+        "unit_price": eff_unit_price,
         "shipping_cost": b.shipping_cost,
-        "delivery_days": b.delivery_days,
-        "delivery_text": b.delivery_text,
+        "delivery_days": eff_delivery_days,
+        "delivery_text": eff_delivery_text,
         "pickup_window": b.pickup_window,
-        "condition": b.condition,
+        "condition": eff_condition,
         "ttl_hours": b.ttl_hours,
-        "brand": b.brand,
-        "warranty_months": b.warranty_months,
+        "brand": eff_brand,
+        "warranty_months": eff_warranty_months,
+        "warranty_text": eff_warranty_text,
         "notes": b.notes,
-        "quoted_at": now_iso(),
+        "item_quotes": updated_items if alert.get("is_multi_item") or b.item_quotes else None,
+        "quoted_at": quoted_at,
         "supplier_name": sup.get("name"),
         "supplier_phone": sup.get("phone"),
     }
-    patch: dict = {"status": b.status}
-    if b.status == "quoted":
+    patch: dict = {
+        "status": target_status,
+        "response_status": derived_resp_status,
+        "items": updated_items,
+    }
+    if target_status in ("quoted", "closed"):
         patch["quote"] = quote_record
-        patch["quoted_at"] = quote_record["quoted_at"]
-    updated_alert = await svc.repo.update("dealer_alerts", alert_id, patch)
+        patch["quoted_at"] = quoted_at
+    updated_alert = normalize_alert_record(await svc.repo.update("dealer_alerts", alert_id, patch))
 
     quotation = None
     notified_buyer = False
-    if alert.get("session_id") and alert.get("selected_supplier_id") and b.status == "quoted":
+    if alert.get("session_id") and alert.get("selected_supplier_id") and target_status == "quoted" and not alert.get("is_multi_item"):
         session = await svc.repo.get("search_sessions", alert["session_id"])
         if session:
             fields = {
-                "availability": b.availability,
+                "availability": canon_avail,
                 "stock_quantity": b.stock_quantity,
-                "unit_price": b.unit_price,
+                "unit_price": eff_unit_price,
                 "shipping_cost": b.shipping_cost,
-                "delivery_days": b.delivery_days,
-                "delivery_text": b.delivery_text,
+                "delivery_days": eff_delivery_days,
+                "delivery_text": eff_delivery_text,
                 "pickup_window": b.pickup_window,
-                "condition": b.condition,
+                "condition": eff_condition,
                 "ttl_hours": b.ttl_hours,
-                "brand": b.brand,
-                "warranty_months": b.warranty_months,
+                "brand": eff_brand,
+                "warranty_months": eff_warranty_months,
+                "warranty_text": eff_warranty_text,
                 "notes": b.notes,
                 "spec_match": "exact",
-                "declined": b.availability == "out_of_stock",
+                "declined": canon_avail == "out_of_stock",
             }
             quotation = await svc.quotes.ingest(session, alert["selected_supplier_id"],
                                                 fields={k: v for k, v in fields.items() if v is not None},
@@ -388,12 +584,18 @@ async def dealer_respond_alert(alert_id: str, b: AlertRespondIn, svc: Services =
             if b.notes:
                 await svc.comm.send_chat_message(session, alert["supplier_id"], b.notes, sender_role="dealer")
 
-    if b.status == "quoted" and not notified_buyer and alert.get("buyer_user_id") and svc.messaging:
-        price_str = f"INR {b.unit_price:,.2f}/unit" if b.unit_price is not None else b.availability.replace("_", " ")
+    if target_status in ("quoted", "closed") and not notified_buyer and alert.get("buyer_user_id") and svc.messaging:
+        if derived_resp_status == "not_available":
+            summary_line = "marked as Not Available"
+        elif eff_unit_price is not None:
+            summary_line = f"INR {eff_unit_price:,.2f}/unit ({eff_condition})"
+        else:
+            avail_count = sum(1 for it in updated_items if it.get("status") in ("available", "partial"))
+            summary_line = f"{derived_resp_status.replace('_', ' ')} ({avail_count}/{len(updated_items)} items quoted)"
         await svc.messaging.notify(
             user_id=alert["buyer_user_id"],
             title=f"Quote from {sup['name']}: {alert['part_name']}",
-            body=f"{sup['name']} responded for {alert['part_name']}: {price_str} ({b.condition}). {b.notes or ''}".strip(),
+            body=f"{sup['name']} responded for {alert['part_name']}: {summary_line}. {b.notes or ''}".strip(),
             kind="quote_received",
             ref_id=alert_id,
             link_tab="orders",
@@ -706,6 +908,7 @@ async def dealer_sales_analytics(supplier_id: str, svc: Services = Svc, user: Us
             "total_alerts": len(alerts),
             "new_alerts": sum(1 for a in alerts if a["status"] == "new"),
             "quoted_alerts": sum(1 for a in alerts if a["status"] == "quoted"),
+            "closed_alerts": sum(1 for a in alerts if a["status"] == "closed"),
             "inventory_count": len(inventory),
             "low_stock_count": len(low_stock),
             "review_count": len(reviews),

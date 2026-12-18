@@ -1,0 +1,16 @@
+{
+  "name": "Purzaping — Spare Parts Marketplace",
+  "short_name": "Purzaping",
+  "description": "Connect with nearby spare parts dealers for multi-part quotes, availability checks, and fast local pickup or delivery.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B1120",
+  "theme_color": "#0B1120",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

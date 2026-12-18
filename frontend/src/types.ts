@@ -276,6 +276,35 @@ export interface AppNotification {
   created_at: string;
 }
 
+export type QuoteResponseStatus = "pending" | "available" | "not_available" | "partial";
+
+export interface QuoteItemQuote {
+  availability?: string;
+  unit_price?: number | null;
+  stock_quantity?: number | null;
+  condition?: string | null;
+  brand?: string | null;
+  delivery_days?: number | null;
+  delivery_text?: string | null;
+  shipping_cost?: number | null;
+  warranty_months?: number | null;
+  warranty_text?: string | null;
+  notes?: string | null;
+}
+
+export interface QuoteRequestItem {
+  item_id: string;
+  inventory_id?: string | null;
+  part_name: string;
+  model_number?: string | null;
+  manufacturer?: string | null;
+  product_details?: string | null;
+  quantity: number;
+  source?: "listed" | "unlisted" | "search";
+  status: QuoteResponseStatus;
+  quote?: QuoteItemQuote | null;
+}
+
 export interface DealerAlert {
   id: string;
   supplier_id: string;
@@ -286,24 +315,34 @@ export interface DealerAlert {
   selected_supplier_id?: string;
   company_name: string;
   contact_phone?: string | null;
+  contact_email?: string | null;
   part_name: string;
   model_number?: string | null;
   product_details?: string | null;
   quantity?: number | null;
+  is_multi_item?: boolean;
+  inquiry_type?: string | null;
+  response_status?: QuoteResponseStatus;
+  items?: QuoteRequestItem[];
   message_body: string;
   whatsapp_link?: string | null;
   fulfilment_preference?: string | null;
   status: "new" | "viewed" | "quoted" | "contacted" | "closed";
   quote?: {
     availability?: string;
+    response_status?: QuoteResponseStatus;
     stock_quantity?: number | null;
     unit_price?: number | null;
     shipping_cost?: number | null;
     delivery_days?: number | null;
+    delivery_text?: string | null;
     condition?: string | null;
+    brand?: string | null;
     warranty_months?: number | null;
+    warranty_text?: string | null;
     pickup_window?: string | null;
     notes?: string | null;
+    item_quotes?: QuoteRequestItem[] | null;
     quoted_at?: string;
   } | null;
   quoted_at?: string | null;

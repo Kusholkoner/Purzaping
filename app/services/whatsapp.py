@@ -75,11 +75,48 @@ def build_ask_availability_message(
     return "\n".join(lines)
 
 
+def build_multi_quote_request_message(
+    items: list[dict],
+    company: str | None = None,
+    contact_phone: str | None = None,
+    ask_courier: bool = True,
+    note: str | None = None,
+) -> str:
+    """Structured multi-item availability and quotation request message."""
+    lines = [
+        f"Hello, I would like to request quotes for {len(items)} spare part(s):",
+        "",
+    ]
+    for idx, it in enumerate(items, start=1):
+        qty = it.get("quantity") or 1
+        title = it.get("part_name") or "Spare Part"
+        extras = [x for x in (it.get("model_number"), it.get("manufacturer"), it.get("product_details")) if x]
+        detail_suffix = f" ({' · '.join(extras)})" if extras else ""
+        lines.append(f"{idx}. {qty}x {title}{detail_suffix}")
+    if note:
+        lines.extend(["", f"Customer Note: {note}"])
+    lines.extend([
+        "",
+        "Please share for each item:",
+        "1. Availability (Available / Partial / Not Available)",
+        "2. Price, Brand & Condition (OEM / Aftermarket / Used)",
+        "3. Delivery / pickup ETA & warranty",
+    ])
+    if ask_courier:
+        lines.append("4. Delivery charges if courier is available")
+    if company or contact_phone:
+        who = company or "Customer"
+        phone_part = f" ({contact_phone})" if contact_phone else ""
+        lines.append(f"\nFrom: {who}{phone_part}")
+    lines.append("\nThank you.")
+    return "\n".join(lines)
+
+
 def build_availability_message(req: PartRequest, company: str, contact_phone: str | None,
                                ask_courier: bool = True, note: str | None = None) -> str:
     urgent = {"critical": "URGENT", "high": "Urgent"}.get(req.urgency, "Standard")
     lines = [
-        f"PartsFinder Availability & Quote Request ({urgent})",
+        f"Purzaping Availability & Quote Request ({urgent})",
         f"Buyer: {company}",
         f"Part Needed: {req.part_name or 'Spare Part'}",
     ]
@@ -108,12 +145,12 @@ def build_quote_notification(shop_name: str, part_name: str, unit_price: float |
                              currency: str = "INR", delivery_text: str | None = None) -> str:
     price_str = f"{currency} {unit_price:,.2f}/unit" if unit_price is not None else "Price details shared"
     eta_str = f" · {delivery_text}" if delivery_text else ""
-    return f"New quote received from {shop_name} for {part_name}: {price_str}{eta_str}. Open PartsFinder to compare & order."
+    return f"New quote received from {shop_name} for {part_name}: {price_str}{eta_str}. Open Purzaping to compare & order."
 
 
 def build_order_status_message(order_code: str, shop_name: str, stage_label: str,
                                pickup_code: str | None = None, note: str | None = None) -> str:
-    parts = [f"PartsFinder Order {order_code} Update ({shop_name}): {stage_label}."]
+    parts = [f"Purzaping Order {order_code} Update ({shop_name}): {stage_label}."]
     if pickup_code:
         parts.append(f"Pickup Code: {pickup_code}.")
     if note:

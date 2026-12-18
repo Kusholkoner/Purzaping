@@ -64,7 +64,7 @@ def build_dealer_inquiry_message(
 ) -> str:
     urgent = {"critical": "URGENT (Line Stopped)", "high": "Urgent", "normal": "Standard"}.get(req.urgency, "Standard")
     lines = [
-        f"PartsFinder Buyer Alert ({urgent})",
+        f"Purzaping Buyer Alert ({urgent})",
         f"Company: {company_name}",
         f"Part Needed: {req.part_name or 'Industrial Spare Part'}",
     ]

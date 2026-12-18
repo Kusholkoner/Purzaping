@@ -105,13 +105,32 @@ export const DealerDashboard: React.FC<Props> = ({
   const [qPrice, setQPrice] = useState<string>("450");
   const [qShipping, setQShipping] = useState<string>("120");
   const [qDays, setQDays] = useState<string>("1");
+  const [qDeliveryText, setQDeliveryText] = useState<string>("");
   const [qStockQty, setQStockQty] = useState<string>("10");
-  const [qCondition, setQCondition] = useState<"new" | "used" | "surplus" | "refurbished">("new");
+  const [qCondition, setQCondition] = useState<string>("oem");
   const [qPickupWin, setQPickupWin] = useState("Today, 10:00 AM – 7:00 PM");
   const [qTtlHours, setQTtlHours] = useState(24);
   const [qBrand, setQBrand] = useState("");
   const [qWarranty, setQWarranty] = useState(12);
   const [qNotes, setQNotes] = useState("In stock and ready for pickup or local delivery.");
+  const [qItemDrafts, setQItemDrafts] = useState<
+    Array<{
+      item_id: string;
+      part_name: string;
+      model_number?: string | null;
+      product_details?: string | null;
+      quantity: number;
+      status: "available" | "partial" | "not_available";
+      unit_price: string;
+      stock_quantity: string;
+      condition: string;
+      brand: string;
+      delivery_days: string;
+      delivery_text: string;
+      warranty_months: string;
+      notes: string;
+    }>
+  >([]);
 
   // Shop profile + KYC + policies
   const [pName, setPName] = useState("");
@@ -336,16 +355,48 @@ export const DealerDashboard: React.FC<Props> = ({
   // ---- Quotes & Orders ----
   const openReplyModal = (a: DealerAlert) => {
     setReplyAlert(a);
-    setQAvail((a.quote?.availability as any) || "in_stock");
+    const derivedAvail =
+      a.quote?.availability === "out_of_stock" || a.response_status === "not_available"
+        ? "out_of_stock"
+        : a.quote?.availability === "partial" || a.response_status === "partial"
+          ? "partial"
+          : "in_stock";
+    setQAvail(derivedAvail);
     setQPrice(a.quote?.unit_price != null ? String(a.quote.unit_price) : "450");
     setQShipping(a.quote?.shipping_cost != null ? String(a.quote.shipping_cost) : "120");
     setQDays(a.quote?.delivery_days != null ? String(a.quote.delivery_days) : "1");
+    setQDeliveryText(a.quote?.delivery_text || "");
     setQStockQty(a.quote?.stock_quantity != null ? String(a.quote.stock_quantity) : String(a.quantity || 10));
-    setQCondition((a.quote?.condition as any) || "new");
+    setQCondition(a.quote?.condition || "oem");
     setQPickupWin(a.quote?.pickup_window || activeShop?.pickup_window_text || "Today, 10:00 AM – 7:00 PM");
-    setQBrand("");
+    setQBrand(a.quote?.brand || "");
     setQWarranty(a.quote?.warranty_months != null ? Number(a.quote.warranty_months) : 12);
     setQNotes(a.quote?.notes || "In stock and ready for pickup or local delivery.");
+    const items = a.items && a.items.length > 0 ? a.items : [];
+    setQItemDrafts(
+      items.map((it) => ({
+        item_id: it.item_id,
+        part_name: it.part_name,
+        model_number: it.model_number,
+        product_details: it.product_details,
+        quantity: it.quantity || 1,
+        status:
+          it.status === "not_available"
+            ? "not_available"
+            : it.status === "partial"
+              ? "partial"
+              : "available",
+        unit_price: it.quote?.unit_price != null ? String(it.quote.unit_price) : "",
+        stock_quantity:
+          it.quote?.stock_quantity != null ? String(it.quote.stock_quantity) : String(it.quantity || 1),
+        condition: it.quote?.condition || "oem",
+        brand: it.quote?.brand || "",
+        delivery_days: it.quote?.delivery_days != null ? String(it.quote.delivery_days) : "1",
+        delivery_text: it.quote?.delivery_text || "",
+        warranty_months: it.quote?.warranty_months != null ? String(it.quote.warranty_months) : "6",
+        notes: it.quote?.notes || "",
+      }))
+    );
   };
 
   const submitAlertReply = async (e: React.FormEvent) => {
@@ -353,22 +404,63 @@ export const DealerDashboard: React.FC<Props> = ({
     if (!replyAlert) return;
     try {
       const isOos = qAvail === "out_of_stock";
+      const isMulti = Boolean(replyAlert.is_multi_item || (replyAlert.items && replyAlert.items.length > 1));
+
+      if (isOos) {
+        await apiFetch(`/api/v1/dealer/alerts/${replyAlert.id}/respond`, {
+          method: "POST",
+          body: JSON.stringify({
+            availability: "out_of_stock",
+            response_status: "not_available",
+            status: "closed",
+          }),
+        });
+        setReplyAlert(null);
+        setNotice("Quote request marked Not Available and closed.");
+        await loadShopDetails(activeId);
+        onNotificationsChanged?.();
+        return;
+      }
+
+      const payload: any = {
+        availability: qAvail,
+        response_status: qAvail === "partial" ? "partial" : "available",
+        shipping_cost: qShipping !== "" ? Number(qShipping) : undefined,
+        pickup_window: qPickupWin || undefined,
+        ttl_hours: Number(qTtlHours),
+        notes: qNotes || undefined,
+        status: "quoted",
+      };
+
+      if (isMulti && qItemDrafts.length > 0) {
+        payload.item_quotes = qItemDrafts.map((d) => ({
+          item_id: d.item_id,
+          part_name: d.part_name,
+          status: d.status,
+          unit_price: d.status !== "not_available" && d.unit_price !== "" ? Number(d.unit_price) : undefined,
+          stock_quantity: d.status !== "not_available" && d.stock_quantity !== "" ? Number(d.stock_quantity) : undefined,
+          condition: d.status !== "not_available" ? d.condition || undefined : undefined,
+          brand: d.status !== "not_available" ? d.brand.trim() || undefined : undefined,
+          delivery_days: d.status !== "not_available" && d.delivery_days !== "" ? Number(d.delivery_days) : undefined,
+          delivery_text: d.status !== "not_available" ? d.delivery_text.trim() || undefined : undefined,
+          warranty_months: d.status !== "not_available" && d.warranty_months !== "" ? Number(d.warranty_months) : undefined,
+          notes: d.notes.trim() || undefined,
+        }));
+        payload.condition = qCondition;
+        payload.brand = qBrand || undefined;
+      } else {
+        payload.stock_quantity = qStockQty !== "" ? Number(qStockQty) : undefined;
+        payload.unit_price = qPrice !== "" ? Number(qPrice) : undefined;
+        payload.delivery_days = qDays !== "" ? Number(qDays) : undefined;
+        payload.delivery_text = qDeliveryText.trim() || undefined;
+        payload.condition = qCondition;
+        payload.brand = qBrand.trim() || undefined;
+        payload.warranty_months = Number(qWarranty);
+      }
+
       await apiFetch(`/api/v1/dealer/alerts/${replyAlert.id}/respond`, {
         method: "POST",
-        body: JSON.stringify({
-          availability: qAvail,
-          stock_quantity: isOos ? 0 : qStockQty !== "" ? Number(qStockQty) : undefined,
-          unit_price: isOos || qPrice === "" ? undefined : Number(qPrice),
-          shipping_cost: isOos || qShipping === "" ? undefined : Number(qShipping),
-          delivery_days: isOos || qDays === "" ? undefined : Number(qDays),
-          condition: qCondition,
-          pickup_window: qPickupWin || undefined,
-          ttl_hours: Number(qTtlHours),
-          brand: qBrand || undefined,
-          warranty_months: Number(qWarranty),
-          notes: qNotes,
-          status: "quoted",
-        }),
+        body: JSON.stringify(payload),
       });
       setReplyAlert(null);
       setNotice("Quotation saved and sent to customer (with WhatsApp & in-app notification).");
@@ -939,31 +1031,113 @@ export const DealerDashboard: React.FC<Props> = ({
               ) : (
                 <div className="space-y-3">
                   {alerts.map((a) => {
+                    const items = a.items && a.items.length > 0 ? a.items : null;
+                    const isMulti = Boolean(a.is_multi_item || (items && items.length > 1));
+                    const respStatus =
+                      a.response_status ||
+                      (a.status === "closed" || a.quote?.availability === "out_of_stock"
+                        ? "not_available"
+                        : a.quote?.availability === "partial"
+                          ? "partial"
+                          : a.status === "quoted" || a.quote
+                            ? "available"
+                            : "pending");
+                    const badgeMeta =
+                      respStatus === "available"
+                        ? { label: "Available · Quoted", cls: "bg-emerald-100 text-emerald-700" }
+                        : respStatus === "partial"
+                          ? { label: "Partial · Quoted", cls: "bg-amber-100 text-amber-800" }
+                          : respStatus === "not_available"
+                            ? { label: "Not Available · Closed", cls: "bg-slate-200 text-slate-700" }
+                            : { label: "Pending", cls: "bg-red-100 text-red-700" };
                     const waUrl = buildWhatsappLink(
                       a.contact_phone,
                       `Hello ${a.company_name}, regarding your inquiry on ${activeShop?.name || "our shop"} for ${a.part_name}${
-                        a.quote?.unit_price != null ? ` (Quoted ₹${a.quote.unit_price}/unit, ${a.quote.condition || "new"})` : ""
+                        a.quote?.unit_price != null ? ` (Quoted ₹${a.quote.unit_price}/unit, ${a.quote.condition || "OEM"})` : ""
                       }...`
                     );
                     return (
                       <div key={a.id} className="rounded-xl border border-slate-200 p-4 flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1.5 max-w-2xl">
+                        <div className="space-y-2 flex-1 min-w-[260px] max-w-3xl">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
-                                a.status === "new" ? "bg-red-100 text-red-700" : "bg-emerald-100 text-emerald-700"
-                              }`}
-                            >
-                              {a.status}
+                            <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${badgeMeta.cls}`}>
+                              {badgeMeta.label}
                             </span>
+                            {isMulti && items && (
+                              <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-[10px] font-bold text-blue-800">
+                                Multi-Item ({items.length} parts)
+                              </span>
+                            )}
                             <span className="font-bold text-slate-900 text-sm">
-                              {a.company_name} requests {a.quantity || 1}x {a.part_name} {a.model_number ? `(${a.model_number})` : ""}
+                              {a.company_name} — {isMulti ? `${items?.length || 1} requested parts` : `${a.quantity || 1}x ${a.part_name}`}
+                              {!isMulti && a.model_number ? ` (${a.model_number})` : ""}
                             </span>
                             <span className="text-[11px] text-slate-400">
                               {new Date(a.created_at).toLocaleString()}
                             </span>
                           </div>
-                          {a.product_details && (
+
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+                            <span>
+                              Customer: <strong className="text-slate-800">{a.company_name}</strong>
+                            </span>
+                            <span>
+                              Phone: <strong className="text-slate-800">{a.contact_phone || "Not provided"}</strong>
+                            </span>
+                            {a.contact_email && (
+                              <span>
+                                Email: <strong className="text-slate-800">{a.contact_email}</strong>
+                              </span>
+                            )}
+                          </div>
+
+                          {items && items.length > 0 && (
+                            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5 text-xs">
+                              <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                                Requested Parts ({items.length})
+                              </div>
+                              {items.map((it) => {
+                                const itBadge =
+                                  it.status === "available"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : it.status === "partial"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : it.status === "not_available"
+                                        ? "bg-red-100 text-red-700"
+                                        : "bg-slate-200 text-slate-700";
+                                return (
+                                  <div
+                                    key={it.item_id}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                                  >
+                                    <div>
+                                      <span className="font-semibold text-slate-900">
+                                        {it.quantity}x {it.part_name}
+                                      </span>
+                                      {it.model_number && <span className="text-slate-500"> ({it.model_number})</span>}
+                                      {it.product_details && <span className="text-slate-500"> · {it.product_details}</span>}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {it.quote?.unit_price != null && (
+                                        <span className="font-bold text-slate-900 tabular-nums">
+                                          ₹{Number(it.quote.unit_price).toLocaleString()}
+                                        </span>
+                                      )}
+                                      {it.quote?.brand && <span className="text-slate-600">{it.quote.brand}</span>}
+                                      {it.quote?.condition && (
+                                        <span className="text-slate-600 uppercase text-[10px]">{it.quote.condition}</span>
+                                      )}
+                                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${itBadge}`}>
+                                        {it.status.replace(/_/g, " ")}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {a.product_details && !isMulti && (
                             <div className="text-xs text-slate-700">
                               <strong>Details:</strong> {a.product_details}
                             </div>
@@ -972,24 +1146,29 @@ export const DealerDashboard: React.FC<Props> = ({
                             {a.message_body}
                           </pre>
                           {a.quote && (
-                            <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-900">
-                              <strong>Quote Sent:</strong>{" "}
-                              <span className="capitalize">{(a.quote.availability || "").replace(/_/g, " ")}</span>
+                            <div
+                              className={`rounded-lg border px-3 py-2 text-xs ${
+                                respStatus === "not_available"
+                                  ? "border-slate-200 bg-slate-100 text-slate-700"
+                                  : "border-emerald-200 bg-emerald-50/60 text-emerald-900"
+                              }`}
+                            >
+                              <strong>{respStatus === "not_available" ? "Closed:" : "Quote Sent:"}</strong>{" "}
+                              <span className="capitalize">{respStatus.replace(/_/g, " ")}</span>
                               {a.quote.unit_price != null ? ` · ₹${Number(a.quote.unit_price).toLocaleString()}/unit` : ""}
+                              {a.quote.brand ? ` · ${a.quote.brand}` : ""}
                               {a.quote.condition ? ` · ${a.quote.condition}` : ""}
+                              {a.quote.delivery_text ? ` · ${a.quote.delivery_text}` : ""}
                               {a.quote.notes ? ` · ${a.quote.notes}` : ""}
                             </div>
                           )}
-                          <div className="text-xs text-slate-500">
-                            Customer Contact: <strong className="text-slate-800">{a.contact_phone || "Not provided"}</strong>
-                          </div>
                         </div>
                         <div className="flex flex-col gap-2 text-xs">
                           <button
                             onClick={() => openReplyModal(a)}
                             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 font-semibold text-white hover:bg-blue-700"
                           >
-                            <Send className="h-3.5 w-3.5" /> {a.quote ? "Update Quote" : "Send Quote"}
+                            <Send className="h-3.5 w-3.5" /> {a.quote ? "Update Quote" : "Send Quotes"}
                           </button>
                           {a.contact_phone && (
                             <a href={`tel:${a.contact_phone.replace(/\s+/g, "")}`} className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 font-medium text-slate-700 hover:bg-slate-50">
@@ -1508,83 +1687,288 @@ export const DealerDashboard: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Reply to Quote Request Modal */}
+      {/* Reply to Quote Request Modal (Conditional Form) */}
       {replyAlert && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 shadow-xl space-y-4">
             <div>
-              <h3 className="font-bold text-slate-900">Send Quote to {replyAlert.company_name}</h3>
-              <p className="text-xs text-slate-500">For: {replyAlert.part_name} (Req Qty: {replyAlert.quantity || 1})</p>
+              <h3 className="font-bold text-slate-900 text-base">Send Quotes to {replyAlert.company_name}</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {replyAlert.is_multi_item || (replyAlert.items && replyAlert.items.length > 1)
+                  ? `Multi-item request (${replyAlert.items?.length || 1} parts) · Contact: ${replyAlert.contact_phone || "Not provided"}`
+                  : `For: ${replyAlert.part_name} (Req Qty: ${replyAlert.quantity || 1}) · Contact: ${replyAlert.contact_phone || "Not provided"}`}
+              </p>
             </div>
             <form onSubmit={submitAlertReply} className="space-y-3 text-sm">
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Availability</label>
-                  <select value={qAvail} onChange={(e) => setQAvail(e.target.value as any)} className="w-full rounded-xl border bg-white px-2.5 py-2">
-                    <option value="in_stock">In Stock</option>
-                    <option value="partial">Partial Stock</option>
-                    <option value="out_of_stock">Out of Stock</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Condition</label>
-                  <select value={qCondition} onChange={(e) => setQCondition(e.target.value as any)} className="w-full rounded-xl border bg-white px-2.5 py-2">
-                    <option value="new">New</option>
-                    <option value="used">Used</option>
-                    <option value="surplus">Surplus</option>
-                    <option value="refurbished">Refurbished</option>
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Unit Price (₹)</label>
-                  <input type="number" min={0} required={qAvail !== "out_of_stock"} value={qPrice} onChange={(e) => setQPrice(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Avail Qty</label>
-                  <input type="number" min={0} value={qStockQty} onChange={(e) => setQStockQty(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Delivery Fee (₹)</label>
-                  <input type="number" min={0} value={qShipping} onChange={(e) => setQShipping(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Delivery Days</label>
-                  <input type="number" min={0} value={qDays} onChange={(e) => setQDays(e.target.value)} className="w-full rounded-xl border px-2.5 py-2" />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Warranty (mo)</label>
-                  <input type="number" min={0} value={qWarranty} onChange={(e) => setQWarranty(Number(e.target.value))} className="w-full rounded-xl border px-2.5 py-2" />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Validity</label>
-                  <select value={qTtlHours} onChange={(e) => setQTtlHours(Number(e.target.value))} className="w-full rounded-xl border bg-white px-2 py-2">
-                    <option value={24}>24 hours</option>
-                    <option value={36}>36 hours</option>
-                    <option value={48}>48 hours</option>
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Brand</label>
-                  <input value={qBrand} onChange={(e) => setQBrand(e.target.value)} placeholder="Bosch / SKF" className="w-full rounded-xl border px-3 py-2" />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Pickup Window</label>
-                  <input value={qPickupWin} onChange={(e) => setQPickupWin(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
-                </div>
-              </div>
               <div>
-                <label className="block text-xs text-slate-600 mb-1">Notes</label>
-                <textarea rows={2} value={qNotes} onChange={(e) => setQNotes(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Availability Status</label>
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setQAvail("in_stock")}
+                    className={`rounded-xl border px-3 py-2 font-semibold transition ${
+                      qAvail === "in_stock"
+                        ? "border-emerald-600 bg-emerald-600 text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    Available
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQAvail("partial")}
+                    className={`rounded-xl border px-3 py-2 font-semibold transition ${
+                      qAvail === "partial"
+                        ? "border-amber-500 bg-amber-500 text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    Partial
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQAvail("out_of_stock")}
+                    className={`rounded-xl border px-3 py-2 font-semibold transition ${
+                      qAvail === "out_of_stock"
+                        ? "border-red-600 bg-red-600 text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    Not Available
+                  </button>
+                </div>
               </div>
-              <div className="flex justify-end gap-2">
+
+              {qAvail === "out_of_stock" ? (
+                <div className="rounded-xl border border-red-200 bg-red-50/70 p-3.5 text-xs text-red-900">
+                  <strong>Option 1 — Not Available:</strong> Marking this request as Not Available will close it immediately without asking for extra quote details.
+                </div>
+              ) : (
+                <>
+                  {(replyAlert.is_multi_item || (replyAlert.items && replyAlert.items.length > 1)) && qItemDrafts.length > 0 ? (
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-semibold text-slate-700">
+                        Per-Item Quote Breakdown ({qItemDrafts.length} parts)
+                      </div>
+                      {qItemDrafts.map((draft, idx) => (
+                        <div key={draft.item_id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="font-bold text-slate-900">
+                                {draft.quantity}x {draft.part_name}
+                              </span>
+                              {draft.model_number && <span className="text-slate-500"> ({draft.model_number})</span>}
+                              {draft.product_details && <div className="text-[11px] text-slate-500">{draft.product_details}</div>}
+                            </div>
+                            <select
+                              value={draft.status}
+                              onChange={(e) => {
+                                const nextSt = e.target.value as "available" | "partial" | "not_available";
+                                setQItemDrafts((prev) =>
+                                  prev.map((x, i) => (i === idx ? { ...x, status: nextSt } : x))
+                                );
+                              }}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold"
+                            >
+                              <option value="available">Available</option>
+                              <option value="partial">Partial</option>
+                              <option value="not_available">Not Available</option>
+                            </select>
+                          </div>
+
+                          {draft.status !== "not_available" && (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+                              <div>
+                                <label className="block text-[11px] text-slate-600 mb-0.5">Price (₹) *</label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  required
+                                  value={draft.unit_price}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setQItemDrafts((prev) => prev.map((x, i) => (i === idx ? { ...x, unit_price: v } : x)));
+                                  }}
+                                  placeholder="e.g. 1250"
+                                  className="w-full rounded-lg border bg-white px-2.5 py-1.5"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-slate-600 mb-0.5">Part Condition</label>
+                                <select
+                                  value={draft.condition}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setQItemDrafts((prev) => prev.map((x, i) => (i === idx ? { ...x, condition: v } : x)));
+                                  }}
+                                  className="w-full rounded-lg border bg-white px-2 py-1.5"
+                                >
+                                  <option value="oem">OEM</option>
+                                  <option value="aftermarket">Aftermarket</option>
+                                  <option value="used">Used</option>
+                                  <option value="new">New</option>
+                                  <option value="refurbished">Refurbished</option>
+                                  <option value="surplus">Surplus</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-slate-600 mb-0.5">Brand</label>
+                                <input
+                                  value={draft.brand}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setQItemDrafts((prev) => prev.map((x, i) => (i === idx ? { ...x, brand: v } : x)));
+                                  }}
+                                  placeholder="Bosch / Valeo / SKF"
+                                  className="w-full rounded-lg border bg-white px-2.5 py-1.5"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-slate-600 mb-0.5">Avail Qty</label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={draft.stock_quantity}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setQItemDrafts((prev) => prev.map((x, i) => (i === idx ? { ...x, stock_quantity: v } : x)));
+                                  }}
+                                  className="w-full rounded-lg border bg-white px-2.5 py-1.5"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-slate-600 mb-0.5">Delivery Time / ETA</label>
+                                <input
+                                  value={draft.delivery_text}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setQItemDrafts((prev) => prev.map((x, i) => (i === idx ? { ...x, delivery_text: v } : x)));
+                                  }}
+                                  placeholder="Same day / 2 days"
+                                  className="w-full rounded-lg border bg-white px-2.5 py-1.5"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-slate-600 mb-0.5">Warranty (mo)</label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={draft.warranty_months}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setQItemDrafts((prev) => prev.map((x, i) => (i === idx ? { ...x, warranty_months: v } : x)));
+                                  }}
+                                  className="w-full rounded-lg border bg-white px-2.5 py-1.5"
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Delivery Fee (₹)</label>
+                          <input type="number" min={0} value={qShipping} onChange={(e) => setQShipping(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
+                        </div>
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Pickup Window</label>
+                          <input value={qPickupWin} onChange={(e) => setQPickupWin(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
+                        </div>
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Validity</label>
+                          <select value={qTtlHours} onChange={(e) => setQTtlHours(Number(e.target.value))} className="w-full rounded-xl border bg-white px-2 py-2">
+                            <option value={24}>24 hours</option>
+                            <option value={36}>36 hours</option>
+                            <option value={48}>48 hours</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-600 mb-1">Notes / Warranty Summary</label>
+                        <textarea rows={2} value={qNotes} onChange={(e) => setQNotes(e.target.value)} className="w-full rounded-xl border px-3 py-2 text-xs" />
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Part Condition</label>
+                          <select value={qCondition} onChange={(e) => setQCondition(e.target.value)} className="w-full rounded-xl border bg-white px-2.5 py-2">
+                            <option value="oem">OEM</option>
+                            <option value="aftermarket">Aftermarket</option>
+                            <option value="used">Used</option>
+                            <option value="new">New</option>
+                            <option value="refurbished">Refurbished</option>
+                            <option value="surplus">Surplus</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Brand</label>
+                          <input value={qBrand} onChange={(e) => setQBrand(e.target.value)} placeholder="Bosch / Valeo / SKF" className="w-full rounded-xl border px-3 py-2" />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Price (₹) *</label>
+                          <input type="number" min={0} required value={qPrice} onChange={(e) => setQPrice(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
+                        </div>
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Avail Qty</label>
+                          <input type="number" min={0} value={qStockQty} onChange={(e) => setQStockQty(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
+                        </div>
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Delivery Fee (₹)</label>
+                          <input type="number" min={0} value={qShipping} onChange={(e) => setQShipping(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Delivery Days</label>
+                          <input type="number" min={0} value={qDays} onChange={(e) => setQDays(e.target.value)} className="w-full rounded-xl border px-2.5 py-2" />
+                        </div>
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Delivery Time / ETA</label>
+                          <input value={qDeliveryText} onChange={(e) => setQDeliveryText(e.target.value)} placeholder="Same day / Tomorrow" className="w-full rounded-xl border px-2.5 py-2" />
+                        </div>
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Warranty (mo)</label>
+                          <input type="number" min={0} value={qWarranty} onChange={(e) => setQWarranty(Number(e.target.value))} className="w-full rounded-xl border px-2.5 py-2" />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Pickup Window</label>
+                          <input value={qPickupWin} onChange={(e) => setQPickupWin(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
+                        </div>
+                        <div>
+                          <label className="block text-xs text-slate-600 mb-1">Validity</label>
+                          <select value={qTtlHours} onChange={(e) => setQTtlHours(Number(e.target.value))} className="w-full rounded-xl border bg-white px-2 py-2">
+                            <option value={24}>24 hours</option>
+                            <option value={36}>36 hours</option>
+                            <option value={48}>48 hours</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-600 mb-1">Notes &amp; Warranty Details</label>
+                        <textarea rows={2} value={qNotes} onChange={(e) => setQNotes(e.target.value)} className="w-full rounded-xl border px-3 py-2" />
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
                 <button type="button" onClick={() => setReplyAlert(null)} className="rounded-xl border px-4 py-2 text-xs">Cancel</button>
-                <button type="submit" className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white">Send Quote</button>
+                <button
+                  type="submit"
+                  className={`rounded-xl px-4 py-2 text-xs font-semibold text-white ${
+                    qAvail === "out_of_stock" ? "bg-red-600 hover:bg-red-700" : "bg-blue-600 hover:bg-blue-700"
+                  }`}
+                >
+                  {qAvail === "out_of_stock" ? "Mark Not Available & Close" : "Send Quote"}
+                </button>
               </div>
             </form>
           </div>

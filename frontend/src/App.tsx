@@ -314,9 +314,9 @@ export function App() {
       <div className="min-h-screen flex items-center justify-center bg-[#0B1120] text-white">
         <div className="flex flex-col items-center gap-3">
           <div className="h-10 w-10 rounded-xl bg-white text-[#0B1120] flex items-center justify-center font-bold">
-            PF
+            PZ
           </div>
-          <span className="text-xs uppercase tracking-[0.2em] text-slate-400">Loading PartsFinder</span>
+          <span className="text-xs uppercase tracking-[0.2em] text-slate-400">Loading Purzaping</span>
         </div>
       </div>
     );
@@ -348,10 +348,10 @@ export function App() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-5 py-3">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 font-bold text-xs text-white tracking-tighter">
-              PF
+              PZ
             </div>
             <div>
-              <div className="text-sm font-bold tracking-[0.12em] uppercase text-slate-900">PartsFinder</div>
+              <div className="text-sm font-bold tracking-[0.12em] uppercase text-slate-900">Purzaping</div>
               <div className="text-[10px] font-medium text-slate-500">
                 {isDealer ? "Dealership Portal" : "Company Buyer Portal"}
               </div>

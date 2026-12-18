@@ -1,6 +1,7 @@
 """Supplier selection, WhatsApp & Twilio dispatch tracking, consent, dealer alerts & webhook ingestion."""
 import hashlib
 import logging
+import uuid
 
 from app.core.config import Settings
 from app.core.db import Repo, now_iso
@@ -52,6 +53,86 @@ def _dedupe(*parts: str) -> str:
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:40]
 
 
+VALID_RESPONSE_STATUSES = {"pending", "available", "not_available", "partial"}
+
+
+def derive_alert_response_status(alert: dict) -> str:
+    rs = (alert.get("response_status") or "").strip().lower()
+    if rs in VALID_RESPONSE_STATUSES:
+        return rs
+    q = alert.get("quote") or {}
+    avail = (q.get("availability") or "").strip().lower()
+    if alert.get("status") == "closed" or avail in ("out_of_stock", "not_available"):
+        return "not_available"
+    if avail == "partial":
+        return "partial"
+    if alert.get("status") == "quoted" or q:
+        return "available"
+    return "pending"
+
+
+def normalize_alert_record(alert: dict) -> dict:
+    """Return a shallow-normalized alert dict with response_status and items always populated."""
+    out = dict(alert)
+    resp_status = derive_alert_response_status(out)
+    out["response_status"] = resp_status
+    raw_items = out.get("items")
+    if isinstance(raw_items, list) and len(raw_items) > 0:
+        norm_items = []
+        for idx, it in enumerate(raw_items):
+            item = dict(it or {})
+            item.setdefault("item_id", f"item-{idx + 1}")
+            item["quantity"] = int(item.get("quantity") or 1)
+            st = (item.get("status") or "").strip().lower()
+            item["status"] = st if st in VALID_RESPONSE_STATUSES else resp_status
+            item.setdefault("quote", None)
+            norm_items.append(item)
+    else:
+        norm_items = [{
+            "item_id": "item-1",
+            "inventory_id": None,
+            "part_name": out.get("part_name") or "Spare Part",
+            "model_number": out.get("model_number"),
+            "manufacturer": None,
+            "product_details": out.get("product_details"),
+            "quantity": int(out.get("quantity") or 1),
+            "source": "unlisted",
+            "status": resp_status,
+            "quote": out.get("quote"),
+        }]
+    out["items"] = norm_items
+    out["is_multi_item"] = bool(out.get("is_multi_item") or len(norm_items) > 1)
+    return out
+
+
+def build_alert_items(items: list[dict]) -> list[dict]:
+    built = []
+    for it in items:
+        built.append({
+            "item_id": it.get("item_id") or str(uuid.uuid4()),
+            "inventory_id": it.get("inventory_id"),
+            "part_name": (it.get("part_name") or "Spare Part").strip(),
+            "model_number": it.get("model_number"),
+            "manufacturer": it.get("manufacturer"),
+            "product_details": it.get("product_details"),
+            "quantity": max(1, int(it.get("quantity") or 1)),
+            "source": it.get("source") or "unlisted",
+            "status": "pending",
+            "quote": None,
+        })
+    return built
+
+
+def summarize_alert_parts(items: list[dict]) -> tuple[str, int]:
+    if not items:
+        return "Spare Part", 1
+    total_qty = sum(max(1, int(it.get("quantity") or 1)) for it in items)
+    first = items[0]["part_name"]
+    if len(items) == 1:
+        return first, total_qty
+    return f"{first} (+{len(items) - 1} more)", total_qty
+
+
 class CommunicationService:
     def __init__(self, repo: Repo, sessions: SessionService, cloud: wa.WhatsAppCloudClient,
                  quotes: QuotationService, settings: Settings, twilio: tw.TwilioWhatsAppClient | None = None,
@@ -97,10 +178,25 @@ class CommunicationService:
                                    contact_phone: str | None, body: str, twilio_sid: str | None = None,
                                    *, part_name: str | None = None, product_details: str | None = None,
                                    quantity: int | None = None, whatsapp_link: str | None = None,
-                                   allow_new: bool = False) -> dict | None:
+                                   allow_new: bool = False, items: list[dict] | None = None,
+                                   inquiry_type: str = "availability") -> dict | None:
         req = PartRequest(**(session.get("part_request") or {}))
-        resolved_part = (part_name or "").strip() or req.part_name or "Spare Part"
-        resolved_qty = quantity if quantity is not None else req.quantity
+        if items:
+            norm_items = build_alert_items(items)
+            resolved_part, resolved_qty = summarize_alert_parts(norm_items)
+            is_multi = len(norm_items) > 1 or inquiry_type == "multi_quote"
+        else:
+            resolved_part = (part_name or "").strip() or req.part_name or "Spare Part"
+            resolved_qty = quantity if quantity is not None else req.quantity
+            norm_items = build_alert_items([{
+                "part_name": resolved_part,
+                "model_number": req.model_number,
+                "manufacturer": req.manufacturer,
+                "product_details": product_details,
+                "quantity": resolved_qty or 1,
+                "source": "unlisted",
+            }])
+            is_multi = False
         if not allow_new:
             existing = await self.repo.select("dealer_alerts", {
                 "session_id": session["id"], "supplier_id": sup["id"]
@@ -115,22 +211,35 @@ class CommunicationService:
             "company_name": company,
             "contact_phone": contact_phone,
             "part_name": resolved_part,
-            "model_number": req.model_number,
+            "model_number": req.model_number if not is_multi else None,
             "product_details": product_details,
             "quantity": resolved_qty,
+            "items": norm_items,
+            "is_multi_item": is_multi,
+            "response_status": "pending",
             "message_body": body,
             "whatsapp_link": whatsapp_link,
-            "inquiry_type": "availability",
+            "inquiry_type": inquiry_type,
             "fulfilment_preference": session.get("fulfilment") or "undecided",
             "status": "new",
             "twilio_sid": twilio_sid,
         })
         if sup.get("owner_user_id") and self.messaging:
-            qty_lbl = f"{resolved_qty}x " if resolved_qty else ""
+            qty_lbl = f"{resolved_qty}x " if (resolved_qty and not is_multi) else ""
+            title = (
+                f"New Multi-Part Quote Request ({len(norm_items)} items)"
+                if is_multi
+                else f"New Availability Inquiry: {resolved_part}"
+            )
+            body_text = (
+                f"{company} requested quotes for {len(norm_items)} items: {', '.join(i['part_name'] for i in norm_items[:3])}"
+                if is_multi
+                else f"{company} asked about {qty_lbl}{resolved_part}."
+            )
             await self.messaging.notify(
                 user_id=sup["owner_user_id"],
-                title=f"New Availability Inquiry: {resolved_part}",
-                body=f"{company} asked about {qty_lbl}{resolved_part}.",
+                title=title,
+                body=body_text,
                 kind="dealer_alert",
                 ref_id=alert["id"],
                 supplier_id=sup["id"],
@@ -328,6 +437,108 @@ class CommunicationService:
             "_queued": queued,
         }
 
+    async def _ensure_selected_supplier(self, session: dict, supplier_id: str) -> tuple[dict, dict]:
+        existing = await self.repo.select("selected_suppliers", {
+            "session_id": session["id"], "supplier_id": supplier_id,
+        })
+        sup = await resolve_supplier_view(self.repo, session["id"], supplier_id)
+        if not sup or not sup.get("active", True):
+            raise AppError("supplier_not_found", f"Supplier {supplier_id} not found.", 404)
+        if existing:
+            return existing[0], sup
+        results = {r["supplier_id"]: r for r in await self.repo.select("supplier_search_results", {"session_id": session["id"]})}
+        status = "selected" if norm_phone(sup.get("phone"), self.s.default_country_code) else "contact_unavailable"
+        try:
+            sel = await self.repo.insert("selected_suppliers", {
+                "session_id": session["id"],
+                "supplier_id": supplier_id,
+                "result_id": (results.get(supplier_id) or {}).get("id"),
+                "status": status,
+            })
+        except DuplicateError:
+            sel = (await self.repo.select("selected_suppliers", {
+                "session_id": session["id"], "supplier_id": supplier_id,
+            }))[0]
+        return sel, sup
+
+    async def create_multi_quote_requests(
+        self,
+        session: dict,
+        requests: list[dict],
+        mode: str,
+        company: str,
+        contact_phone: str | None,
+        ask_courier: bool = True,
+        note: str | None = None,
+    ) -> dict:
+        """Bundle multiple parts per shop into one combined quote request routed to each dealer."""
+        eff_mode = resolve_send_mode(mode, self.cloud, self.twilio, self.s.enable_twilio_fallback)
+        if eff_mode == "twilio_sandbox" and not self.twilio.configured:
+            eff_mode = "click_to_chat"
+        elif eff_mode == "cloud_api" and not self.cloud.configured:
+            eff_mode = "click_to_chat"
+
+        bundled: list[dict] = []
+        alerts: list[dict] = []
+        queued: list[str] = []
+
+        for bundle in requests:
+            supplier_id = bundle["supplier_id"]
+            raw_items = bundle.get("items") or []
+            if not raw_items:
+                continue
+            sel, sup = await self._ensure_selected_supplier(session, supplier_id)
+            norm_items = build_alert_items(raw_items)
+            body = wa.build_multi_quote_request_message(
+                norm_items,
+                company=company,
+                contact_phone=contact_phone,
+                ask_courier=ask_courier,
+                note=note,
+            )
+            norm_dealer_phone = norm_phone(sup.get("phone"), self.s.default_country_code)
+            direct_wa_link = wa.click_to_chat_link(norm_dealer_phone, body) if norm_dealer_phone else None
+
+            send_mode = eff_mode
+            if send_mode == "twilio_sandbox":
+                if not norm_dealer_phone or not await self.has_consent(norm_dealer_phone):
+                    send_mode = "click_to_chat"
+
+            key_extra = f"multi:{len(norm_items)}:{now_iso()}:{uuid.uuid4().hex[:6]}"
+            msg, link, _ = await self._create_outbound(
+                session["id"], sel, "quote_request", body, send_mode, key_extra=key_extra,
+            )
+            final_wa_link = link or direct_wa_link
+            details_summary = "; ".join(
+                f"{it['quantity']}x {it['part_name']}" + (f" ({it['model_number']})" if it.get("model_number") else "")
+                for it in norm_items
+            )
+            alert = await self._create_dealer_alert(
+                session, sel, sup, company, contact_phone, body,
+                product_details=details_summary[:950],
+                whatsapp_link=final_wa_link,
+                allow_new=True,
+                items=norm_items,
+                inquiry_type="multi_quote",
+            )
+            if msg and send_mode == "in_app":
+                await self._mark_contacted(msg)
+            elif msg and send_mode in ("cloud_api", "twilio_sandbox"):
+                queued.append(msg["id"])
+            if alert:
+                alerts.append(alert)
+            bundled.append({
+                "supplier": {"id": sup["id"], "name": sup["name"], "phone": sup.get("phone")},
+                "selected_supplier_id": sel["id"],
+                "alert": alert,
+                "message": msg,
+                "whatsapp_message": body,
+                "whatsapp_link": final_wa_link,
+                "item_count": len(norm_items),
+            })
+
+        return {"requests": bundled, "alerts": alerts, "_queued": queued}
+
     async def dispatch(self, message_id: str) -> None:
         msg = await self.repo.get("whatsapp_messages", message_id)
         if not msg or msg["status"] != "queued":
@@ -470,7 +681,7 @@ class CommunicationService:
             "dedupe_key": _dedupe(session["id"], supplier_id, "chat", sender_role, now_iso(), text[:30]),
         })
         if sup and direction == "out":
-            await self._create_dealer_alert(session, sel, sup, "PartsFinder Buyer", None, text)
+            await self._create_dealer_alert(session, sel, sup, "Purzaping Buyer", None, text)
         if mode == "twilio_sandbox":
             await self.dispatch(msg["id"])
             msg = await self.repo.get("whatsapp_messages", msg["id"])
