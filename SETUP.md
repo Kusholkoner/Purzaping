@@ -135,30 +135,35 @@ Cashfree powers online full payments, configurable partial advance deposits (`DE
 
 ---
 
-## 6. Hosting & Deployment (Render Backend + Vercel Frontend)
+## 6. Hosting & Deployment (Render Only: Backend + Static Site)
 
-Deploy **Render first, then Vercel, then set `CORS_ORIGINS`** on Render so the two services can talk across origins.
+Both the FastAPI backend (`partsfinder-api`) and Vite frontend (`partsfinder-web`) are defined in `render.yaml` for 100% Render hosting. Deploy **the backend first, then update the frontend `VITE_API_BASE_URL`, then set `CORS_ORIGINS`** on the backend.
 
-### A. Step 1 — Backend on Render (Docker via `render.yaml`)
-This repo includes `Dockerfile` and `render.yaml` (`plan: starter`) configured with a 1 GB persistent `/data` disk (`SQLITE_DB_PATH=/data/partsfinder.db`), non-root `appuser` permissions, and `${PORT:-8000}` binding:
-1. Create a **Blueprint** (or Docker Web Service) on Render connected to the repository root (`render.yaml`).
-2. Render auto-generates `AUTH_SECRET` and `ADMIN_API_KEY`, sets `APP_ENV=prod`, `AUTH_MODE=local`, `DB_BACKEND=sqlite`, `PAYMENT_MODE=cashfree_sandbox`, and prompts you for `sync: false` variables:
-   - `CORS_ORIGINS`: temporarily enter `http://localhost:5173` (you will replace this with your live Vercel URL in Step 3).
-   - `PUBLIC_BASE_URL`: your Render backend URL (if left blank, `app/core/config.py` automatically falls back to `RENDER_EXTERNAL_URL`).
+### A. Step 1 — Backend & Frontend Blueprint on Render (`render.yaml`)
+This repo includes `Dockerfile`, `supabase_setup.sql`, and `render.yaml` (`plan: free`) configured to run statelessly against Supabase PostgreSQL (`DB_BACKEND=supabase`, no paid `/data` persistent disk required) with `${PORT:-8000}` binding:
+1. Run `supabase_setup.sql` in your Supabase **SQL Editor** once to create/sync all tables, indexes, PostGIS RPCs, and RLS policies.
+2. *(If migrating existing SQLite data)* Run `python scripts/migrate_sqlite_to_supabase.py` locally with `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` set.
+3. Create a **Blueprint** on Render connected to the repository root (`render.yaml`). It provisions:
+   - **`partsfinder-api`** (Docker Web Service)
+   - **`partsfinder-web`** (Static Site in `frontend/`, `npm install && npm run build` -> `dist`, SPA rewrite `/* -> /index.html`)
+4. When Render prompts for `sync: false` variables:
+   - `SUPABASE_URL`: your Supabase project URL (`https://<project-ref>.supabase.co`).
+   - `SUPABASE_SERVICE_KEY`: your Supabase `service_role` / secret key (backend only — never put on the frontend).
+   - `CORS_ORIGINS`: temporarily enter `http://localhost:5173` (you will replace this with your live `partsfinder-web` Render URL in Step 3).
+   - `VITE_API_BASE_URL` (on `partsfinder-web`): temporarily enter `https://partsfinder-api.onrender.com` (update to your actual `partsfinder-api` URL in Step 2).
+   - `PUBLIC_BASE_URL`: your `partsfinder-api` Render URL (if left blank, `app/core/config.py` automatically falls back to `RENDER_EXTERNAL_URL`).
    - Optional integration keys (`CASHFREE_CLIENT_ID`, `CASHFREE_CLIENT_SECRET`, `GEMINI_API_KEY`, `SARVAM_API_KEY`, `GOOGLE_MAPS_API_KEY`) and `WHATSAPP_*` if enabled.
-3. Wait for `/health` to return `{"ok": true, ...}` and copy your Render URL (e.g., `https://partsfinder-api.onrender.com`).
+5. Wait for `https://<your-api>.onrender.com/health` to return `{"ok": true, "db_backend": "SupabaseRepo", "db_connected": true, ...}` and copy your exact `partsfinder-api` URL.
 
-### B. Step 2 — Frontend on Vercel (`frontend/vercel.json`)
-`frontend/vercel.json` configures Vite (`npm run build` -> `dist`) and SPA fallback rewrites:
-1. Import the repository in Vercel with **Root Directory** set to `frontend`.
-2. Add the frontend environment variable in Vercel:
-   - `VITE_API_BASE_URL=https://your-backend.onrender.com` *(no trailing slash)*
-3. Deploy and copy your live Vercel URL (e.g., `https://your-frontend.vercel.app`).
+### B. Step 2 — Configure Frontend Static Site (`partsfinder-web`)
+1. In Render -> `partsfinder-web` -> **Environment**, verify `VITE_API_BASE_URL` equals your exact `partsfinder-api` URL (`https://<your-api>.onrender.com`, no trailing slash).
+2. If you updated `VITE_API_BASE_URL`, trigger **Manual Deploy** on `partsfinder-web` so Vite bakes it into `dist/`.
+3. Copy your live `partsfinder-web` URL (e.g., `https://partsfinder-web.onrender.com`).
 
-### C. Step 3 — Connect Vercel Back to Render (`CORS_ORIGINS`)
-1. In Render -> **Environment**, update `CORS_ORIGINS` to your exact Vercel URL (e.g., `https://your-frontend.vercel.app`).
-2. *(Optional for Vercel preview URLs)* Also set `CORS_ORIGIN_REGEX=https://.*\.vercel\.app` (see `.env.example`).
-3. Save to trigger a Render redeploy and test login, search, and CSV export from the Vercel URL.
+### C. Step 3 — Link Frontend Back to Backend (`CORS_ORIGINS`)
+1. In Render -> `partsfinder-api` -> **Environment**, set `CORS_ORIGINS` to your exact `partsfinder-web` URL (e.g., `https://partsfinder-web.onrender.com`).
+2. *(Optional for Render preview URLs)* Also set `CORS_ORIGIN_REGEX=https://.*\.onrender\.com` (see `.env.example`).
+3. Save to trigger a backend redeploy and test login, search, and CSV export from your `partsfinder-web` URL.
 
 ---
 

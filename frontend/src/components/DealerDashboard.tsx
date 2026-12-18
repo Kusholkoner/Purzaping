@@ -24,6 +24,7 @@ import {
   Users,
 } from "lucide-react";
 import { API_BASE, apiFetch, getAuthHeaders } from "../api";
+import { LIVE_POLL_INTERVAL_MS, useLiveFeedPolling } from "../hooks/useLiveFeedPolling";
 import {
   DealerAlert,
   DealerCustomer,
@@ -158,21 +159,84 @@ export const DealerDashboard: React.FC<Props> = ({
   const [trackNo, setTrackNo] = useState("");
 
   const activeShop = shops.find((s) => s.id === activeId) || null;
+  const hydratedShopIdRef = React.useRef<string>("");
 
-  const loadShops = async () => {
+  const hydrateProfileForm = (cur: any) => {
+    if (!cur) return;
+    setPName(cur.name || "");
+    setPPhone(cur.phone || "");
+    setPExtraPhones((cur.extra_phones || []).join(", "));
+    setPAddress(cur.address || "");
+    setPEmail(cur.email || "");
+    setPDesc(cur.description || "");
+    setPOptIn(Boolean(cur.whatsapp_opt_in));
+    setOffersDelivery(cur.offers_delivery !== false);
+    setDefaultDeliveryFee(Number(cur.default_delivery_fee ?? 120));
+    setPickupWindowText(cur.pickup_window_text || "Mon–Sat, 9:30 AM – 7:00 PM");
+    setAcceptsCashPickup(cur.accepts_cash_on_pickup !== false);
+    setPartialPct(Number(cur.partial_payment_pct ?? 20));
+    setCancelPolicy((cur.cancellation_policy as any) || "free_before_dispatch");
+    setCancelFeePct(Number(cur.cancellation_fee_pct ?? 0));
+    setGstin(cur.gstin || "");
+    setLicenseNo(cur.shop_license_no || "");
+    hydratedShopIdRef.current = cur.id || "";
+  };
+
+  const loadShops = async (forceHydrateId?: string) => {
     try {
       const res = await apiFetch<{ suppliers: any[] }>("/api/v1/dealer/me");
       const list = res.suppliers || [];
       setShops(list);
+      const targetId = forceHydrateId || activeId || list[0]?.id || "";
       if (list.length > 0 && !activeId) {
         setActiveId(list[0].id);
+      }
+      if (forceHydrateId) {
+        const updated = list.find((x) => x.id === forceHydrateId);
+        if (updated) hydrateProfileForm(updated);
+      } else if (targetId && hydratedShopIdRef.current !== targetId) {
+        const initial = list.find((x) => x.id === targetId);
+        if (initial) hydrateProfileForm(initial);
       }
     } catch (e: any) {
       setNotice(e.message);
     }
   };
 
-  const loadShopDetails = async (sid: string) => {
+  /** Background-safe live-feed loader: only refreshes incoming quote alerts, orders, and sales metrics. */
+  const loadShopLiveFeeds = React.useCallback(async (sid: string) => {
+    if (!sid) return;
+    try {
+      const [aRes, oRes, sRes] = await Promise.all([
+        apiFetch<{ alerts: DealerAlert[] }>(`/api/v1/dealer/alerts?supplier_id=${sid}`),
+        apiFetch<{ orders: OrderRecord[] }>(`/api/v1/dealer/suppliers/${sid}/orders`),
+        apiFetch<{ metrics: any }>(`/api/v1/dealer/suppliers/${sid}/sales`).catch(() => ({ metrics: null })),
+      ]);
+      setAlerts(aRes.alerts || []);
+      setOrders(oRes.orders || []);
+      setSalesMetrics(sRes.metrics || null);
+    } catch {
+      // keep existing live feed state if background poll fails transiently
+    }
+  }, []);
+
+  const loadInventoryOnly = async (sid: string) => {
+    if (!sid) return;
+    const iRes = await apiFetch<{ items: any[] }>(`/api/v1/dealer/suppliers/${sid}/inventory`);
+    setInventory(iRes.items || []);
+  };
+
+  const loadCustomersAndPackages = async (sid: string) => {
+    if (!sid) return;
+    const [cRes, pRes] = await Promise.all([
+      apiFetch<{ customers: DealerCustomer[] }>(`/api/v1/dealer/suppliers/${sid}/customers`),
+      apiFetch<{ packages: DealerPackage[] }>(`/api/v1/dealer/suppliers/${sid}/packages`),
+    ]);
+    setCustomers(cRes.customers || []);
+    setPackages(pRes.packages || []);
+  };
+
+  const loadShopDetails = async (sid: string, opts?: { hydrateProfile?: boolean }) => {
     if (!sid) return;
     setLoadingDetails(true);
     try {
@@ -191,24 +255,9 @@ export const DealerDashboard: React.FC<Props> = ({
       setInventory(iRes.items || []);
       setSalesMetrics(sRes.metrics || null);
 
-      const cur = shops.find((x) => x.id === sid);
-      if (cur) {
-        setPName(cur.name || "");
-        setPPhone(cur.phone || "");
-        setPExtraPhones((cur.extra_phones || []).join(", "));
-        setPAddress(cur.address || "");
-        setPEmail(cur.email || "");
-        setPDesc(cur.description || "");
-        setPOptIn(Boolean(cur.whatsapp_opt_in));
-        setOffersDelivery(cur.offers_delivery !== false);
-        setDefaultDeliveryFee(Number(cur.default_delivery_fee ?? 120));
-        setPickupWindowText(cur.pickup_window_text || "Mon–Sat, 9:30 AM – 7:00 PM");
-        setAcceptsCashPickup(cur.accepts_cash_on_pickup !== false);
-        setPartialPct(Number(cur.partial_payment_pct ?? 20));
-        setCancelPolicy((cur.cancellation_policy as any) || "free_before_dispatch");
-        setCancelFeePct(Number(cur.cancellation_fee_pct ?? 0));
-        setGstin(cur.gstin || "");
-        setLicenseNo(cur.shop_license_no || "");
+      if (opts?.hydrateProfile || hydratedShopIdRef.current !== sid) {
+        const cur = shops.find((x) => x.id === sid);
+        if (cur) hydrateProfileForm(cur);
       }
     } catch (e: any) {
       setNotice(e.message);
@@ -222,8 +271,16 @@ export const DealerDashboard: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    if (activeId) loadShopDetails(activeId);
-  }, [activeId, shops.length]);
+    if (activeId) {
+      loadShopDetails(activeId, { hydrateProfile: hydratedShopIdRef.current !== activeId });
+    }
+  }, [activeId]);
+
+  useEffect(() => {
+    if (!activeId || hydratedShopIdRef.current === activeId) return;
+    const cur = shops.find((x) => x.id === activeId);
+    if (cur) hydrateProfileForm(cur);
+  }, [activeId, shops]);
 
   useEffect(() => {
     if (!externalNav) return;
@@ -234,17 +291,15 @@ export const DealerDashboard: React.FC<Props> = ({
       setCustomerSubTab(externalNav.subTab);
     }
     if (externalNav.supplierId || activeId) {
-      loadShopDetails(externalNav.supplierId || activeId);
+      loadShopLiveFeeds(externalNav.supplierId || activeId);
     }
   }, [externalNav?.nonce]);
 
-  useEffect(() => {
-    if (!activeId) return;
-    const id = setInterval(() => {
-      loadShopDetails(activeId);
-    }, 20000);
-    return () => clearInterval(id);
-  }, [activeId]);
+  const pollLiveFeeds = React.useCallback(() => {
+    if (activeId) return loadShopLiveFeeds(activeId);
+  }, [activeId, loadShopLiveFeeds]);
+
+  useLiveFeedPolling(pollLiveFeeds, Boolean(activeId), LIVE_POLL_INTERVAL_MS);
 
   const registerShop = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -289,7 +344,7 @@ export const DealerDashboard: React.FC<Props> = ({
       setCustVehicle("");
       setCustNotes("");
       setNotice("Customer saved.");
-      await loadShopDetails(activeId);
+      await loadCustomersAndPackages(activeId);
     } catch (e: any) {
       setNotice(e.message);
     }
@@ -297,7 +352,7 @@ export const DealerDashboard: React.FC<Props> = ({
 
   const deleteCustomer = async (customerId: string) => {
     await apiFetch(`/api/v1/dealer/customers/${customerId}`, { method: "DELETE" });
-    await loadShopDetails(activeId);
+    await loadCustomersAndPackages(activeId);
   };
 
   const createPackage = async (e: React.FormEvent) => {
@@ -319,7 +374,7 @@ export const DealerDashboard: React.FC<Props> = ({
       setPkgName("");
       setPkgDesc("");
       setNotice("Customer package created.");
-      await loadShopDetails(activeId);
+      await loadCustomersAndPackages(activeId);
     } catch (e: any) {
       setNotice(e.message);
     }
@@ -327,7 +382,7 @@ export const DealerDashboard: React.FC<Props> = ({
 
   const deletePackage = async (pkgId: string) => {
     await apiFetch(`/api/v1/dealer/packages/${pkgId}`, { method: "DELETE" });
-    await loadShopDetails(activeId);
+    await loadCustomersAndPackages(activeId);
   };
 
   const assignPackage = async (e: React.FormEvent) => {
@@ -340,13 +395,13 @@ export const DealerDashboard: React.FC<Props> = ({
     setAssignTargetCustomer(null);
     setAssignPkgId("");
     setNotice("Package assigned to customer.");
-    await loadShopDetails(activeId);
+    await loadCustomersAndPackages(activeId);
   };
 
   const redeemCredit = async (assignmentId: string) => {
     try {
       await apiFetch(`/api/v1/dealer/customer-packages/${assignmentId}/redeem`, { method: "POST" });
-      await loadShopDetails(activeId);
+      await loadCustomersAndPackages(activeId);
     } catch (e: any) {
       setNotice(e.message);
     }
@@ -417,7 +472,7 @@ export const DealerDashboard: React.FC<Props> = ({
         });
         setReplyAlert(null);
         setNotice("Quote request marked Not Available and closed.");
-        await loadShopDetails(activeId);
+        await loadShopLiveFeeds(activeId);
         onNotificationsChanged?.();
         return;
       }
@@ -464,7 +519,7 @@ export const DealerDashboard: React.FC<Props> = ({
       });
       setReplyAlert(null);
       setNotice("Quotation saved and sent to customer (with WhatsApp & in-app notification).");
-      await loadShopDetails(activeId);
+      await loadShopLiveFeeds(activeId);
       onNotificationsChanged?.();
     } catch (err: any) {
       setNotice(err.message);
@@ -486,7 +541,7 @@ export const DealerDashboard: React.FC<Props> = ({
         }),
       });
       setNotice(`Order updated to ${stage.replace(/_/g, " ")}.`);
-      await loadShopDetails(activeId);
+      await loadShopLiveFeeds(activeId);
       onNotificationsChanged?.();
     } catch (e: any) {
       setNotice(e.message);
@@ -497,7 +552,7 @@ export const DealerDashboard: React.FC<Props> = ({
     try {
       await apiFetch(`/api/v1/dealer/orders/${orderId}/verify-cash`, { method: "POST" });
       setNotice("Cash / balance payment marked settled.");
-      await loadShopDetails(activeId);
+      await loadShopLiveFeeds(activeId);
       onNotificationsChanged?.();
     } catch (e: any) {
       setNotice(e.message);
@@ -528,7 +583,7 @@ export const DealerDashboard: React.FC<Props> = ({
     setItemDesc("");
     setItemImgUrl("");
     setNotice("Item added to stock database.");
-    await loadShopDetails(activeId);
+    await loadInventoryOnly(activeId);
   };
 
   const saveEditInventory = async (e: React.FormEvent) => {
@@ -551,7 +606,7 @@ export const DealerDashboard: React.FC<Props> = ({
       });
       setEditingItem(null);
       setNotice("Product updated.");
-      await loadShopDetails(activeId);
+      await loadInventoryOnly(activeId);
     } catch (err: any) {
       setNotice(err.message);
     }
@@ -559,7 +614,7 @@ export const DealerDashboard: React.FC<Props> = ({
 
   const deleteInventory = async (itemId: string) => {
     await apiFetch(`/api/v1/dealer/inventory/${itemId}`, { method: "DELETE" });
-    await loadShopDetails(activeId);
+    await loadInventoryOnly(activeId);
   };
 
   const uploadCsvStock = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -577,7 +632,7 @@ export const DealerDashboard: React.FC<Props> = ({
       } else {
         setNotice(`${csvMode === "replace" ? "Replaced stock with" : "Added"} ${res.imported || 0} item(s) from ${file.name}.`);
       }
-      await loadShopDetails(activeId);
+      await loadInventoryOnly(activeId);
     } catch (err: any) {
       setNotice(err.message);
     }
@@ -641,8 +696,7 @@ export const DealerDashboard: React.FC<Props> = ({
       }),
     });
     setNotice("Dealership profile & policies saved.");
-    await loadShops();
-    await loadShopDetails(activeId);
+    await loadShops(activeId);
   };
 
   const submitKyc = async (e: React.FormEvent) => {
@@ -664,8 +718,7 @@ export const DealerDashboard: React.FC<Props> = ({
           ? `KYC approved! Your shop now displays the "${preferredBadge}" badge.`
           : "KYC submitted for verification."
       );
-      await loadShops();
-      await loadShopDetails(activeId);
+      await loadShops(activeId);
     } catch (err: any) {
       setNotice(err.message);
     }

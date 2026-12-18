@@ -2,6 +2,7 @@
 import asyncio
 import copy
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -11,8 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from app.core.errors import DuplicateError
+from app.core.errors import AppError, DuplicateError
 from app.core.geo import haversine_m, match_type, norm_model
+
+log = logging.getLogger("db")
 
 
 def now_iso() -> str:
@@ -307,15 +310,24 @@ class SupabaseRepo:
     """Thread-safe Supabase PostgREST repository supporting all application tables."""
 
     def __init__(self, url: str, key: str):
+        if not url or not key:
+            raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_KEY are required for SupabaseRepo.")
         from supabase import create_client
         self.c = create_client(url, key)
 
     @staticmethod
     def _wrap(exc: Exception):
+        if isinstance(exc, (AppError, DuplicateError, KeyError, ValueError)):
+            raise exc
         msg = str(exc)
         if getattr(exc, "code", None) == "23505" or "23505" in msg or "duplicate key" in msg.lower():
             raise DuplicateError(msg) from exc
-        raise exc
+        log.error("Supabase operation failed: %s: %s", type(exc).__name__, exc)
+        raise AppError("database_error", "Database request failed.", 503) from exc
+
+    async def ping(self) -> bool:
+        await self._run(lambda: self.c.table("suppliers").select("id").limit(1).execute())
+        return True
 
     async def _run(self, fn):
         try:
@@ -363,7 +375,8 @@ class SupabaseRepo:
         return (await self._run(go)).data or []
 
     async def upsert(self, table, row, on_conflict):
-        r = await self._run(lambda: self.c.table(table).upsert(row, on_conflict=on_conflict).execute())
+        payload = {k: v for k, v in row.items() if k not in ("id", "created_at", "updated_at") or v is not None}
+        r = await self._run(lambda: self.c.table(table).upsert(payload, on_conflict=on_conflict).execute())
         return r.data[0]
 
     async def delete(self, table, filters):

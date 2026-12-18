@@ -42,12 +42,26 @@ class Services:
 
 
 def _build_repo(settings: Settings) -> Repo:
-    backend = (settings.db_backend or "auto").lower()
+    backend = (settings.db_backend or "auto").lower().strip()
     if backend == "memory":
         return InMemoryRepo(state_file=settings.local_state_file or None)
-    if backend in ("supabase", "auto") and settings.supabase_url and settings.supabase_service_key and backend != "sqlite":
+    if backend == "supabase":
+        if not (settings.supabase_url and settings.supabase_service_key):
+            raise RuntimeError(
+                "DB_BACKEND=supabase requires both SUPABASE_URL and SUPABASE_SERVICE_KEY."
+            )
         return SupabaseRepo(settings.supabase_url, settings.supabase_service_key)
-    return SqliteRepo(db_path=settings.sqlite_db_path or "partsfinder.db")
+    if backend == "sqlite":
+        return SqliteRepo(db_path=settings.sqlite_db_path or "partsfinder.db")
+    if backend == "auto":
+        if settings.supabase_url and settings.supabase_service_key:
+            return SupabaseRepo(settings.supabase_url, settings.supabase_service_key)
+        if settings.app_env == "prod":
+            raise RuntimeError(
+                "Database misconfigured in production: configure SUPABASE_URL and SUPABASE_SERVICE_KEY or set DB_BACKEND=sqlite."
+            )
+        return SqliteRepo(db_path=settings.sqlite_db_path or "partsfinder.db")
+    raise RuntimeError(f"Unsupported DB_BACKEND={settings.db_backend!r}")
 
 
 def build_services(settings: Settings, repo: Repo | None = None, llm=None, places=None, routes=None,

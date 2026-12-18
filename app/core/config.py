@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     auth_secret: str = ""                 # HMAC signing key for local JWT/bearer tokens
     admin_api_key: str = ""
     cors_origins: str = ""                # comma-separated
-    cors_origin_regex: str = ""           # optional regex (e.g. https://.*\.vercel\.app)
+    cors_origin_regex: str = ""           # optional regex (e.g. https://.*\.onrender\.com)
     rate_limit_per_min: int = 60
 
     gemini_api_key: str = ""

@@ -10,6 +10,7 @@ import {
   Store,
 } from "lucide-react";
 import { apiFetch } from "../api";
+import { LIVE_POLL_INTERVAL_MS, useLiveFeedPolling } from "../hooks/useLiveFeedPolling";
 import { DealerAlert, OrderRecord } from "../types";
 import { OrderTrackingCard, buildWhatsappLink } from "./PickupQrCode";
 
@@ -88,6 +89,26 @@ export const OrdersPanel: React.FC<Props> = ({
   useEffect(() => {
     loadTracking(selectedOrderId);
   }, [selectedOrderId, loadTracking]);
+
+  // Isolated 5-minute background polling for order status & quote inquiry updates only
+  const pollOrdersLiveFeed = useCallback(async () => {
+    try {
+      const [ordRes, inqRes] = await Promise.all([
+        apiFetch<{ orders: OrderRecord[] }>("/api/v1/orders"),
+        apiFetch<{ inquiries: DealerAlert[] }>("/api/v1/inquiries/availability/mine").catch(() => ({ inquiries: [] })),
+      ]);
+      setOrders(ordRes.orders || []);
+      setInquiries(inqRes.inquiries || []);
+      if (selectedOrderId) {
+        const tr = await apiFetch<any>(`/api/v1/orders/${selectedOrderId}/tracking`).catch(() => null);
+        if (tr) setTrackingDetail(tr);
+      }
+    } catch {
+      // keep existing order/inquiry state on transient poll error
+    }
+  }, [selectedOrderId]);
+
+  useLiveFeedPolling(pollOrdersLiveFeed, true, LIVE_POLL_INTERVAL_MS);
 
   return (
     <div className="space-y-5">

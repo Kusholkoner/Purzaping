@@ -85,9 +85,9 @@ async def register(b: RegisterIn, svc: Services = Svc):
         "full_name": b.full_name,
         "phone": b.phone,
         "role": b.role,
+        "email": b.email.lower(),
     }
     if s.auth_mode != "supabase":
-        user_payload["email"] = b.email.lower()
         user_payload["password_hash"] = password_hash
     user_row = await svc.repo.upsert("users", user_payload, "id")
 

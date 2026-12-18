@@ -170,23 +170,25 @@ def test_supabase_repo_crud_for_all_five_new_tables():
 
     asyncio.run(run())
 
-@pytest.mark.skip(reason="Supabase SQL files not shipped; SQLite is used for deployment")
 def test_migration_sql_and_row_normalization():
-    for path in ("migrations/004_supabase_sync.sql", "supabase_setup.sql"):
-        sql = Path(path).read_text(encoding="utf-8").lower()
-        for tbl in ("notifications", "quote_favorites", "dealer_customers", "dealer_packages", "customer_packages"):
-            assert f"create table if not exists {tbl}" in sql
+    sql = Path("supabase_setup.sql").read_text(encoding="utf-8").lower()
+    for tbl in (
+        "notifications", "quote_favorites", "dealer_customers",
+        "dealer_packages", "customer_packages", "cart_items",
+    ):
+        assert f"create table if not exists {tbl}" in sql
 
-        for col in (
-            "buyer_user_id", "part_name", "model_number", "order_code", "pickup_code",
-            "tracking_stage", "status_timeline", "payable_now_amount", "paid_amount",
-            "balance_due", "payment_mode", "pickup_window",
-        ):
-            assert f"add column if not exists {col}" in sql
+    for col in (
+        "buyer_user_id", "part_name", "model_number", "product_image", "order_code", "pickup_code",
+        "tracking_stage", "status_timeline", "payable_now_amount", "paid_amount",
+        "balance_due", "payment_mode", "pickup_window",
+        "gstin", "shop_license_no", "kyc_note", "seller_user_id", "stock_deducted",
+    ):
+        assert f"add column if not exists {col}" in sql
 
-        for status in ("confirmed", "partial_paid", "ready_for_pickup"):
-            assert f"'{status}'" in sql
-        assert "add column if not exists visibility" in sql
+    for status in ("confirmed", "partial_paid", "ready_for_pickup"):
+        assert f"'{status}'" in sql
+    assert "add column if not exists visibility" in sql
 
     # Normalization casts ints cleanly, preserves defaults, and remaps supplier_id
     id_maps = {
@@ -206,3 +208,16 @@ def test_migration_sql_and_row_normalization():
     assert norm_listing["quantity"] == 3 and isinstance(norm_listing["quantity"], int)
     assert "extra_ignored" not in norm_listing
     assert "notifications" in TABLE_COLUMNS and "company_listings" in TABLE_COLUMNS
+    assert "gstin" in TABLE_COLUMNS["suppliers"] and "product_image" in TABLE_COLUMNS["orders"]
+    assert "seller_user_id" in TABLE_COLUMNS["listing_inquiries"]
+
+
+def test_build_repo_never_silently_falls_back_to_sqlite():
+    from app.core.config import Settings
+    from app.deps import _build_repo
+
+    with pytest.raises(RuntimeError, match="SUPABASE_URL"):
+        _build_repo(Settings(_env_file=None, db_backend="supabase", supabase_url="", supabase_service_key=""))
+
+    with pytest.raises(RuntimeError, match="production"):
+        _build_repo(Settings(_env_file=None, app_env="prod", db_backend="auto", supabase_url="", supabase_service_key=""))

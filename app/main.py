@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import logging
 
 from fastapi import Depends, FastAPI, Request
@@ -16,7 +17,18 @@ settings = get_settings()
 if settings.app_env == "prod" and settings.auth_mode == "disabled":
     raise RuntimeError("AUTH_MODE=disabled is not allowed when APP_ENV=prod")
 
-app = FastAPI(title="Purzaping API", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(fastapi_app: FastAPI):
+    from app import deps
+    provider = fastapi_app.dependency_overrides.get(deps.get_services) or deps.get_services
+    svc = provider()
+    if hasattr(svc.repo, "ping"):
+        await svc.repo.ping()
+    yield
+
+
+app = FastAPI(title="Purzaping API", version="1.0.0", lifespan=lifespan)
 app.add_middleware(RateLimitMiddleware, per_min=settings.rate_limit_per_min)
 app.add_middleware(RequestIdMiddleware)
 origins = [o.strip().rstrip("/") for o in settings.cors_origins.split(",") if o.strip()] if settings.cors_origins else []
@@ -60,12 +72,33 @@ async def unhandled(_: Request, exc: Exception):
 
 
 @app.get("/health")
-def health(s: Settings = Depends(get_settings)):
+async def health(s: Settings = Depends(get_settings)):
+    from app import deps
     meta_ok = bool(s.whatsapp_token and s.whatsapp_phone_number_id)
+    svc = deps.get_services()
+    db_backend = type(svc.repo).__name__
+    if hasattr(svc.repo, "ping"):
+        try:
+            await svc.repo.ping()
+        except Exception as exc:  # noqa: BLE001
+            log.error("Health check DB ping failed (%s): %s", db_backend, exc)
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "ok": False,
+                    "env": s.app_env,
+                    "auth_mode": s.auth_mode,
+                    "db_backend": db_backend,
+                    "db_connected": False,
+                    "error": "Database connection check failed.",
+                },
+            )
     return {
         "ok": True,
         "env": s.app_env,
         "auth_mode": s.auth_mode,
+        "db_backend": db_backend,
+        "db_connected": True,
         "messaging_ready": meta_ok,
         "payments_ready": bool(s.cashfree_client_id and s.cashfree_client_secret),
         "payment_mode": s.payment_mode,

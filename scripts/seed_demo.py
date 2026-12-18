@@ -2,11 +2,13 @@
 Run:  python -m scripts.seed_demo
 Uses Supabase when configured, otherwise persistent local SQLite (partsfinder.db) or memory."""
 import asyncio
+import uuid
 
 from app.core.config import get_settings
-from app.core.db import InMemoryRepo, SqliteRepo, SupabaseRepo
+from app.core.db import InMemoryRepo, SqliteRepo
 from app.core.geo import norm_model, norm_phone
 from app.core.security import hash_password
+from app.deps import _build_repo
 
 SUPPLIERS = [
     ("Apex Auto & Car Spares Center", "dealer", "+91 98765 00005", "Nashik Phata Road, Pimpri, Pune",
@@ -46,13 +48,7 @@ SUPPLIERS = [
 
 async def main():
     s = get_settings()
-    backend = (s.db_backend or "auto").lower()
-    if backend == "memory":
-        repo = InMemoryRepo(s.local_state_file or None)
-    elif backend in ("supabase", "auto") and s.supabase_url and s.supabase_service_key and backend != "sqlite":
-        repo = SupabaseRepo(s.supabase_url, s.supabase_service_key)
-    else:
-        repo = SqliteRepo(s.sqlite_db_path or "partsfinder.db")
+    repo = _build_repo(s)
 
     # Seed starter accounts (Company User & Dealership) for quick sign-in in local auth mode
     dealer_user = None
@@ -70,6 +66,7 @@ async def main():
             "address": "Bhosari MIDC, Pune",
         })
         u = await repo.insert("users", {
+            "id": str(uuid.uuid4()),
             "email": email,
             "password_hash": hash_password(pwd),
             "full_name": name,

@@ -41,4 +41,4 @@ If you ran `python -m scripts.seed_demo`, you can sign in with:
 - **Company User**: `buyer@company.in` / `buyer123` (Find, Surplus, Profile)
 - **Dealership**: `dealer@apexauto.in` / `dealer123` (Customer Management, Stock Management, Profile Management)
 
-For full Meta WhatsApp Business API, optional Twilio fallback, Cashfree, Google Maps, and Render/Vercel hosting setup, see **[SETUP.md](SETUP.md)** and **[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)**.
+For full Meta WhatsApp Business API, optional Twilio fallback, Cashfree, Google Maps, and Render hosting setup, see **[SETUP.md](SETUP.md)** and **[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)**.

@@ -62,7 +62,9 @@ TABLE_COLUMNS: dict[str, set[str]] = {
         "rating", "review_count", "google_place_id", "google_cached_until", "email",
         "extra_phones", "whatsapp_opt_in", "city", "description", "categories",
         "avg_reply_minutes", "is_sponsored", "ad_budget", "ad_headline", "source",
-        "verified", "kyc_status", "verification_badge", "offers_delivery",
+        "verified", "kyc_status", "verification_badge", "gstin", "shop_license_no",
+        "kyc_phone_verified", "kyc_email_verified", "business_doc_ref",
+        "kyc_submitted_at", "kyc_verified_at", "kyc_note", "offers_delivery",
         "default_delivery_fee", "pickup_window_text", "accepts_cash_on_pickup",
         "partial_payment_pct", "cancellation_policy", "cancellation_fee_pct",
         "refund_window_hours", "active", "created_at", "updated_at",
@@ -105,7 +107,7 @@ TABLE_COLUMNS: dict[str, set[str]] = {
     "orders": {
         "id", "session_id", "supplier_id", "quotation_id", "buyer_user_id",
         "buyer_name", "buyer_phone", "buyer_email", "order_source", "checkout_id", "items",
-        "part_name", "model_number", "supplier_name", "supplier_phone", "supplier_address",
+        "part_name", "model_number", "product_image", "supplier_name", "supplier_phone", "supplier_address",
         "maps_url", "navigation_url", "order_code", "pickup_code", "status", "payment_status",
         "cf_gateway_order_id", "stock_deducted",
         "tracking_stage", "status_timeline", "quantity", "unit_price", "shipping_cost",
@@ -143,9 +145,9 @@ TABLE_COLUMNS: dict[str, set[str]] = {
         "lat", "lng", "address", "status", "visibility", "created_at", "updated_at",
     },
     "listing_inquiries": {
-        "id", "listing_id", "buyer_user_id", "buyer_company", "buyer_phone",
+        "id", "listing_id", "buyer_user_id", "seller_user_id", "buyer_company", "buyer_phone",
         "quantity", "fulfilment_type", "delivery_address", "message", "status",
-        "created_at", "updated_at",
+        "stock_deducted", "created_at", "updated_at",
     },
     "supplier_reviews": {
         "id", "supplier_id", "order_id", "session_id", "user_id",
@@ -197,7 +199,10 @@ INT_COLUMNS: dict[str, set[str]] = {
 }
 
 BOOL_COLUMNS: dict[str, set[str]] = {
-    "suppliers": {"whatsapp_opt_in", "is_sponsored", "verified", "offers_delivery", "accepts_cash_on_pickup", "active"},
+    "suppliers": {
+        "whatsapp_opt_in", "is_sponsored", "verified", "kyc_phone_verified",
+        "kyc_email_verified", "offers_delivery", "accepts_cash_on_pickup", "active",
+    },
     "identified_parts": {"requires_confirmation", "confirmed"},
     "supplier_consents": {"opted_in"},
     "supplier_reviews": {"verified_purchase"},
@@ -206,6 +211,7 @@ BOOL_COLUMNS: dict[str, set[str]] = {
     "dealer_packages": {"active"},
     "orders": {"stock_deducted"},
     "company_listings": {"allow_direct_contact", "show_address_publicly"},
+    "listing_inquiries": {"stock_deducted"},
 }
 
 
@@ -435,6 +441,15 @@ def migrate_all(db_path: Path, dry_run: bool = False, verify_only: bool = False)
                         id_maps["dealer_customers"][raw["id"]] = by_pair[k]
                         nr["id"] = by_pair[k]
                 _upsert_rows_idempotent(sb, tbl, norm_rows, on_conflict="supplier_id,phone")
+
+            elif tbl == "cart_items":
+                existing = _fetch_all(sb, tbl, "id,user_id,inventory_id")
+                by_pair = {(r["user_id"], r["inventory_id"]): r["id"] for r in existing}
+                for nr in norm_rows:
+                    k = (nr["user_id"], nr["inventory_id"])
+                    if k in by_pair:
+                        nr["id"] = by_pair[k]
+                _upsert_rows_idempotent(sb, tbl, norm_rows, on_conflict="user_id,inventory_id")
 
             elif tbl == "whatsapp_messages":
                 existing = _fetch_all(sb, tbl, "id,wa_message_id,dedupe_key")

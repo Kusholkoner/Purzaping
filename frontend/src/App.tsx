@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch, hasStoredSession, setAuthSession } from "./api";
+import { LIVE_POLL_INTERVAL_MS, useLiveFeedPolling } from "./hooks/useLiveFeedPolling";
 import { AuthScreen } from "./components/AuthScreen";
 import { DealerDashboard } from "./components/DealerDashboard";
 import { OrdersPanel } from "./components/OrdersPanel";
@@ -30,14 +31,49 @@ import { SellingMarketplace } from "./components/SellingMarketplace";
 import { UserWorkspace } from "./components/UserWorkspace";
 import { AppNotification, CartSummary, Location, OrderRecord } from "./types";
 
+const USER_LOCATION_STORAGE_KEY = "pf_user_location";
+const DEFAULT_FALLBACK_LOCATION: Location = { lat: 18.6298, lng: 73.7997 };
+
+type StoredLocationState = {
+  location: Location;
+  source: "gps" | "manual" | "profile";
+};
+
+function readStoredLocation(): StoredLocationState | null {
+  try {
+    const raw = localStorage.getItem(USER_LOCATION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.lat === "number" &&
+      typeof parsed.lng === "number" &&
+      Number.isFinite(parsed.lat) &&
+      Number.isFinite(parsed.lng)
+    ) {
+      const source = parsed.source === "gps" || parsed.source === "profile" ? parsed.source : "manual";
+      return { location: { lat: parsed.lat, lng: parsed.lng }, source };
+    }
+  } catch {
+    // ignore invalid storage
+  }
+  return null;
+}
+
 export function App() {
+  const initialStoredLoc = React.useMemo(() => readStoredLocation(), []);
   const [buyerView, setBuyerView] = useState<"find" | "sell" | "orders" | "profile">("find");
   const [dealerView, setDealerView] = useState<"customers" | "stock" | "sell" | "profile">("customers");
   const [authRequired, setAuthRequired] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
-  const [userLocation, setUserLocation] = useState<Location>({ lat: 18.6298, lng: 73.7997 });
-  const [gpsStatus, setGpsStatus] = useState<"detecting" | "granted" | "manual">("detecting");
+  const [userLocation, setUserLocation] = useState<Location>(
+    initialStoredLoc?.location || DEFAULT_FALLBACK_LOCATION
+  );
+  const [gpsStatus, setGpsStatus] = useState<"detecting" | "granted" | "manual">(
+    initialStoredLoc ? (initialStoredLoc.source === "gps" ? "granted" : "manual") : "detecting"
+  );
+  const hasExplicitLocationRef = React.useRef<boolean>(Boolean(initialStoredLoc));
   const [companyName, setCompanyName] = useState("My Company");
   const [contactPhone, setContactPhone] = useState("");
   const [userName, setUserName] = useState("Account");
@@ -74,6 +110,24 @@ export function App() {
   const [demoPaying, setDemoPaying] = useState(false);
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
 
+  const updateUserLocation = useCallback(
+    (loc: Location, source: "gps" | "manual" | "profile" = "manual") => {
+      const normalized = {
+        lat: Number(loc.lat.toFixed(5)),
+        lng: Number(loc.lng.toFixed(5)),
+      };
+      hasExplicitLocationRef.current = true;
+      setUserLocation(normalized);
+      setGpsStatus(source === "gps" ? "granted" : "manual");
+      try {
+        localStorage.setItem(USER_LOCATION_STORAGE_KEY, JSON.stringify({ ...normalized, source }));
+      } catch {
+        // ignore storage errors
+      }
+    },
+    []
+  );
+
   const detectGps = useCallback(() => {
     if (!navigator.geolocation) {
       setGpsStatus("manual");
@@ -82,18 +136,20 @@ export function App() {
     setGpsStatus("detecting");
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setUserLocation({
-          lat: Number(pos.coords.latitude.toFixed(5)),
-          lng: Number(pos.coords.longitude.toFixed(5)),
-        });
-        setGpsStatus("granted");
+        updateUserLocation(
+          {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+          },
+          "gps"
+        );
       },
       () => {
         setGpsStatus("manual");
       },
       { enableHighAccuracy: false, timeout: 7000 }
     );
-  }, []);
+  }, [updateUserLocation]);
 
   const loadNotifications = useCallback(async () => {
     try {
@@ -133,8 +189,8 @@ export function App() {
       if (p.user?.phone) setContactPhone(p.user.phone);
       if (p.company?.name) setCompanyName(p.company.name);
       if (p.company?.address) setCartDeliveryAddress(p.company.address);
-      if (p.locations?.length && gpsStatus !== "granted") {
-        setUserLocation({ lat: p.locations[0].lat, lng: p.locations[0].lng });
+      if (p.locations?.length && !hasExplicitLocationRef.current && !readStoredLocation()) {
+        updateUserLocation({ lat: p.locations[0].lat, lng: p.locations[0].lng }, "profile");
       }
       await Promise.all([loadNotifications(), loadCart()]);
     } catch (err: any) {
@@ -148,20 +204,22 @@ export function App() {
   };
 
   useEffect(() => {
-    detectGps();
+    if (!hasExplicitLocationRef.current) {
+      detectGps();
+    }
     loadSessionAndProfile();
   }, []);
 
-  useEffect(() => {
-    if (authRequired) return;
-    const id = setInterval(() => {
-      loadNotifications();
-    }, 15000);
-    return () => clearInterval(id);
-  }, [authRequired, loadNotifications]);
+  useLiveFeedPolling(loadNotifications, !authRequired, LIVE_POLL_INTERVAL_MS);
 
   const signOut = () => {
     setAuthSession(null, null);
+    try {
+      localStorage.removeItem(USER_LOCATION_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    hasExplicitLocationRef.current = false;
     setUserName("Account");
     setCart(null);
     setNotifications([]);
@@ -489,12 +547,12 @@ export function App() {
           )
         ) : (
           <>
-            {buyerView === "find" && (
+            <div className={buyerView === "find" ? "" : "hidden"}>
               <UserWorkspace
                 userLocation={userLocation}
                 gpsStatus={gpsStatus}
                 onRequestGps={detectGps}
-                onLocationChange={setUserLocation}
+                onLocationChange={(loc) => updateUserLocation(loc, "manual")}
                 companyName={companyName}
                 contactPhone={contactPhone}
                 paymentMode={paymentMode}
@@ -515,7 +573,7 @@ export function App() {
                   setBuyerView("orders");
                 }}
               />
-            )}
+            </div>
             {buyerView === "sell" && (
               <SellingMarketplace
                 userLocation={userLocation}
@@ -540,7 +598,7 @@ export function App() {
                   setResumeSid(sid);
                   setBuyerView("find");
                 }}
-                onLocationUpdate={setUserLocation}
+                onLocationUpdate={(loc) => updateUserLocation(loc, "manual")}
                 onProfileSaved={(c, p) => {
                   if (c) setCompanyName(c);
                   if (p) setContactPhone(p);

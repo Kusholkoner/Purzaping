@@ -36,6 +36,7 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch } from "../api";
+import { LIVE_POLL_INTERVAL_MS, useLiveFeedPolling } from "../hooks/useLiveFeedPolling";
 import {
   CartSummary,
   ComparisonQuoteItem,
@@ -339,6 +340,45 @@ export const UserWorkspace: React.FC<Props> = ({
     const id = setInterval(() => setNowMs(Date.now()), 30000);
     return () => clearInterval(id);
   }, []);
+
+  // Isolated 5-minute background polling for incoming quotes & active order tracking only
+  const pollUserLiveFeeds = React.useCallback(async () => {
+    if (!sessionId && !activeOrder?.id) return;
+    try {
+      const tasks: Promise<void>[] = [];
+      if (sessionId) {
+        tasks.push(
+          apiFetch<{ quotations: any[] }>(`/api/v1/quotations/${sessionId}`)
+            .then((res) => {
+              if (res?.quotations) setQuotations(res.quotations);
+            })
+            .catch(() => undefined),
+          apiFetch<any>(`/api/v1/communication/${sessionId}/status`)
+            .then((st) => {
+              if (st) setCommStatus(st);
+            })
+            .catch(() => undefined)
+        );
+      }
+      if (activeOrder?.id) {
+        tasks.push(
+          apiFetch<any>(`/api/v1/orders/${activeOrder.id}/tracking`)
+            .then((tr) => {
+              if (tr) {
+                setTrackingDetail(tr);
+                if (tr.order) setActiveOrder(tr.order);
+              }
+            })
+            .catch(() => undefined)
+        );
+      }
+      await Promise.all(tasks);
+    } catch {
+      // ignore transient background poll errors
+    }
+  }, [sessionId, activeOrder?.id]);
+
+  useLiveFeedPolling(pollUserLiveFeeds, Boolean(sessionId || activeOrder?.id), LIVE_POLL_INTERVAL_MS);
 
   // Load 5 km nearby shop suggestions automatically when dashboard opens or location changes
   const fetchNearbySuggestions = async (rKm: number = radiusKm) => {
